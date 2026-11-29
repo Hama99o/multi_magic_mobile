@@ -347,6 +347,8 @@ export const fieldsFr = {
   badEmail: "Ce n’est pas une adresse e-mail.",
   badUrl: "Ce n’est pas une adresse web.",
   call: "Appeler",
+  callNumber: "Appeler le {{number}}",
+  whatsappNumber: "WhatsApp au {{number}}",
   writeEmail: "Écrire un e-mail",
   openLink: "Ouvrir le lien",
   fileCount_one: "{{count}} fichier",

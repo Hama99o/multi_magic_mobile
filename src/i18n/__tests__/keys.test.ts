@@ -307,6 +307,8 @@ const PLURAL = new Set([
   "safezone.health.reusedAcross",
   "shareDoor.unreadableTitle",
   "shareDoor.unreadableBody",
+  "shareDoor.notReceived",
+  "shareDoor.notReceivedBody",
   "calendar.eventCount",
   "calendar.detail.age",
   "pages.trash.emptied",

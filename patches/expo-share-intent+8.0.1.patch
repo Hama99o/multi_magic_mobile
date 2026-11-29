@@ -98,6 +98,242 @@ index ff5b100..b1b40f5 100644
                      "fileName" to fileName,
                      "fileSize" to fileSize,
                      "mimeType" to mimeType,
+diff --git a/node_modules/expo-share-intent/plugin/build/ios/ShareExtensionViewController.swift b/node_modules/expo-share-intent/plugin/build/ios/ShareExtensionViewController.swift
+index f1f4b72..b743997 100644
+--- a/node_modules/expo-share-intent/plugin/build/ios/ShareExtensionViewController.swift
++++ b/node_modules/expo-share-intent/plugin/build/ios/ShareExtensionViewController.swift
+@@ -17,6 +17,10 @@ class ShareViewController: UIViewController {
+   var sharedMedia: [SharedMediaFile] = []
+   var sharedWebUrl: [WebUrl] = []
+   var sharedText: [String] = []
++  // MultiMagic patch: files that could not be captured. Never dropped in
++  // silence: the count rides on the link to the app, which says it
++  // (multi_magic_mobile CLAUDE.md, "Sharing into the app").
++  var failedFiles: Int = 0
+   let imageContentType: String = UTType.image.identifier
+   let videoContentType: String = UTType.movie.identifier
+   let textContentType: String = UTType.text.identifier
+@@ -413,44 +417,138 @@ class ShareViewController: UIViewController {
+     }
+   }
+ 
++  // MultiMagic patch (2026-11-29): a PDF shared from the Urssaf app on iOS
++  // ("1795941323234 · PDF Document", no extension) reached the app as an
++  // EMPTY share. Upstream asked only `loadItem(...) as? URL`: an item given
++  // as Data failed that cast, and a URL into the sharing app's sandbox could
++  // fail the copy, which was only logged. Now, in order:
++  //   1. loadFileRepresentation for the item's real content type (iOS hands
++  //      a readable copy; we copy it again INSIDE the completion, before iOS
++  //      deletes it);
++  //   2. loadItem as a URL (inside start/stopAccessingSecurityScopedResource)
++  //      or as Data (written to a file);
++  //   3. the same through public.file-url.
++  // The extension comes from the content type when the name has none, and
++  // whatever still fails is counted in `failedFiles`, never dropped.
+   private func handlePdf(content: NSExtensionItem, attachment: NSItemProvider, index: Int) async {
+-    Task.detached {
+-      if let url = try? await attachment.loadItem(forTypeIdentifier: self.pdfContentType) as? URL {
+-        Task { @MainActor in
++    await handleCapturedFile(content: content, attachment: attachment, index: index, preferredType: self.pdfContentType)
++  }
+ 
+-          await self.handleFileURL(content: content, url: url, index: index)
++  private func handleFiles(content: NSExtensionItem, attachment: NSItemProvider, index: Int) async {
++    await handleCapturedFile(content: content, attachment: attachment, index: index, preferredType: nil)
++  }
+ 
++  private func handleCapturedFile(content: NSExtensionItem, attachment: NSItemProvider, index: Int, preferredType: String?) async {
++    let suggestedName = attachment.suggestedName
++    Task.detached {
++      let captured = await Self.captureFile(attachment, preferredType: preferredType)
++      Task { @MainActor in
++        if let captured = captured {
++          await self.handleFileURL(content: content, url: captured.url, index: index, typeIdentifier: captured.typeIdentifier, suggestedName: suggestedName)
++        } else {
++          NSLog("[ERROR] MultiMagic: could not capture attachment \(index), types \(attachment.registeredTypeIdentifiers)")
++          self.failedFiles += 1
++          self.finishFiles(content: content, index: index)
+         }
+-      } else {
+-        NSLog("[ERROR] Cannot load pdf content !\(String(describing: content))")
+-        await self.dismissWithError(
+-          message: "Cannot load pdf content \(String(describing: content))")
+       }
+     }
+   }
+ 
+-  private func handleFiles(content: NSExtensionItem, attachment: NSItemProvider, index: Int) async {
+-    Task.detached {
+-      if let url = try? await attachment.loadItem(forTypeIdentifier: self.fileURLType) as? URL {
+-        Task { @MainActor in
++  /// The content type that holds the file's bytes: the preferred one, else
++  /// the first registered type that is data and not a link.
++  nonisolated static func contentTypeIdentifier(of attachment: NSItemProvider, preferred: String?) -> String? {
++    if let preferred = preferred, attachment.hasItemConformingToTypeIdentifier(preferred) { return preferred }
++    for identifier in attachment.registeredTypeIdentifiers {
++      guard let type = UTType(identifier) else { continue }
++      if type.conforms(to: .url) { continue }
++      if type.conforms(to: .data) || type.conforms(to: .content) { return identifier }
++    }
++    return nil
++  }
+ 
+-          await self.handleFileURL(content: content, url: url, index: index)
++  /// A fresh folder in the extension's tmp, so a copy keeps the sender's file name.
++  nonisolated static func freshFolder() throws -> URL {
++    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
++    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++    return folder
++  }
+ 
++  nonisolated static func loadFileCopy(_ attachment: NSItemProvider, typeIdentifier: String) async -> URL? {
++    await withCheckedContinuation { (continuation: CheckedContinuation<URL?, Never>) in
++      _ = attachment.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, error in
++        guard let url = url else {
++          NSLog("[ERROR] MultiMagic: loadFileRepresentation(\(typeIdentifier)) gave no file: \(String(describing: error))")
++          continuation.resume(returning: nil)
++          return
+         }
+-      } else {
+-        NSLog("[ERROR] Cannot load file content !\(String(describing: content))")
+-        await self.dismissWithError(
+-          message: "Cannot load file content \(String(describing: content))")
++        // iOS deletes `url` when this block returns: copy it now.
++        do {
++          let name = url.lastPathComponent.isEmpty ? UUID().uuidString : url.lastPathComponent
++          let copy = try Self.freshFolder().appendingPathComponent(name)
++          try FileManager.default.copyItem(at: url, to: copy)
++          continuation.resume(returning: copy)
++        } catch {
++          NSLog("[ERROR] MultiMagic: copying the file representation failed: \(error)")
++          continuation.resume(returning: nil)
++        }
++      }
++    }
++  }
++
++  nonisolated static func loadItemCopy(_ attachment: NSItemProvider, typeIdentifier: String) async -> URL? {
++    let item: NSSecureCoding?
++    do {
++      item = try await attachment.loadItem(forTypeIdentifier: typeIdentifier)
++    } catch {
++      NSLog("[ERROR] MultiMagic: loadItem(\(typeIdentifier)) failed: \(error)")
++      return nil
++    }
++    do {
++      if let url = item as? URL, url.isFileURL {
++        let scoped = url.startAccessingSecurityScopedResource()
++        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
++        let name = url.lastPathComponent.isEmpty ? UUID().uuidString : url.lastPathComponent
++        let copy = try Self.freshFolder().appendingPathComponent(name)
++        try FileManager.default.copyItem(at: url, to: copy)
++        return copy
+       }
++      if let data = item as? Data {
++        let copy = try Self.freshFolder().appendingPathComponent(UUID().uuidString)
++        try data.write(to: copy)
++        return copy
++      }
++      NSLog("[ERROR] MultiMagic: loadItem(\(typeIdentifier)) gave \(String(describing: item.map { type(of: $0) }))")
++    } catch {
++      NSLog("[ERROR] MultiMagic: copying the loaded item failed: \(error)")
++    }
++    return nil
++  }
++
++  nonisolated static func captureFile(_ attachment: NSItemProvider, preferredType: String?) async -> (url: URL, typeIdentifier: String?)? {
++    let typeIdentifier = contentTypeIdentifier(of: attachment, preferred: preferredType)
++    if let typeIdentifier = typeIdentifier {
++      if let url = await loadFileCopy(attachment, typeIdentifier: typeIdentifier) { return (url, typeIdentifier) }
++      if let url = await loadItemCopy(attachment, typeIdentifier: typeIdentifier) { return (url, typeIdentifier) }
+     }
++    let fileURL = UTType.fileURL.identifier
++    if attachment.hasItemConformingToTypeIdentifier(fileURL), let url = await loadItemCopy(attachment, typeIdentifier: fileURL) {
++      return (url, typeIdentifier)
++    }
++    return nil
+   }
+ 
+-  private func handleFileURL(content: NSExtensionItem, url: URL, index: Int) async {
++  private func handleFileURL(content: NSExtensionItem, url: URL, index: Int, typeIdentifier: String? = nil, suggestedName: String? = nil) async {
+     // Always copy
+-    let fileName = self.getFileName(from: url, type: .file)
+-    let fileExtension = self.getExtension(from: url, type: .file)
++    // MultiMagic patch: a name without an extension ("1795941323234") takes
++    // it from the content type (pdf), so the file and its mime are right.
++    let typed = Self.typedExtension(for: url, typeIdentifier: typeIdentifier)
++    let fileExtension = typed ?? self.getExtension(from: url, type: .file)
++    let fileName = Self.displayName(url: url, suggestedName: suggestedName, typedExtension: typed)
+     let fileSize = self.getFileSize(from: url)
+-    let mimeType = url.mimeType(ext: fileExtension)
++    var mimeType = url.mimeType(ext: fileExtension)
++    if mimeType == "application/octet-stream", let identifier = typeIdentifier, let mime = UTType(identifier)?.preferredMIMEType {
++      mimeType = mime
++    }
+     let newName = "\(UUID().uuidString).\(fileExtension)"
+     let newPath = FileManager.default
+       .containerURL(
+@@ -463,16 +561,44 @@ class ShareViewController: UIViewController {
+           path: newPath.absoluteString, thumbnail: nil, fileName: fileName,
+           fileSize: fileSize, width: nil, height: nil, duration: nil, mimeType: mimeType,
+           type: .file))
++    } else {
++      self.failedFiles += 1
+     }
+ 
++    finishFiles(content: content, index: index)
++  }
++
++  /// MultiMagic patch: the last attachment hands over what was captured and
++  /// how many were not (`failed=N&received=M` on the link). Nothing captured
++  /// still opens the app, which says so in the person's language.
++  private func finishFiles(content: NSExtensionItem, index: Int) {
+     if index == (content.attachments?.count)! - 1 {
+       let userDefaults = UserDefaults(suiteName: self.hostAppGroupIdentifier)
+       userDefaults?.set(self.toData(data: self.sharedMedia), forKey: self.sharedKey)
+       userDefaults?.synchronize()
+-      self.redirectToHostApp(type: .file)
++      self.redirectToHostApp(type: .file, failed: self.failedFiles, received: self.sharedMedia.count)
+     }
+   }
+ 
++  /// The extension the bytes really have: the name's own, else the content
++  /// type's (com.adobe.pdf → pdf), else the file system's guess. Nil when
++  /// nothing knows, and the upstream fallback applies.
++  nonisolated static func typedExtension(for url: URL, typeIdentifier: String?) -> String? {
++    if !url.pathExtension.isEmpty { return url.pathExtension }
++    if let identifier = typeIdentifier, let ext = UTType(identifier)?.preferredFilenameExtension { return ext }
++    if let ext = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.preferredFilenameExtension { return ext }
++    return nil
++  }
++
++  /// The sender's name for the file, with the extension it was missing.
++  nonisolated static func displayName(url: URL, suggestedName: String?, typedExtension: String?) -> String {
++    var name = url.lastPathComponent
++    if let suggested = suggestedName, !suggested.isEmpty { name = suggested }
++    if name.isEmpty { name = UUID().uuidString }
++    if (name as NSString).pathExtension.isEmpty, let ext = typedExtension { name += ".\(ext)" }
++    return name
++  }
++
+   private func dismissWithError(message: String? = nil) {
+     DispatchQueue.main.async {
+       NSLog("[ERROR] Error loading application ! \(message!)")
+@@ -489,9 +615,12 @@ class ShareViewController: UIViewController {
+     }
+   }
+ 
+-  private func redirectToHostApp(type: RedirectType) {
++  private func redirectToHostApp(type: RedirectType, failed: Int = 0, received: Int = 0) {
+     let nonce = UUID().uuidString
+-    let url = URL(string: "\(shareProtocol)://dataUrl=\(sharedKey)?nonce=\(nonce)#\(type)")!
++    // MultiMagic patch: `failed`/`received` tell the app what was lost
++    // (`src/stores/shareFailures.store.ts`).
++    let marker = failed > 0 ? "&failed=\(failed)&received=\(received)" : ""
++    let url = URL(string: "\(shareProtocol)://dataUrl=\(sharedKey)?nonce=\(nonce)\(marker)#\(type)")!
+     var responder = self as UIResponder?
+ 
+     while responder != nil {
 diff --git a/node_modules/expo-share-intent/plugin/build/ios/constants.js b/node_modules/expo-share-intent/plugin/build/ios/constants.js
 index b147600..79e11c4 100644
 --- a/node_modules/expo-share-intent/plugin/build/ios/constants.js

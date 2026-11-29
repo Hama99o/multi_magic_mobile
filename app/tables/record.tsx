@@ -327,9 +327,25 @@ function ValueActions({ field, row }: { field: FieldDefinition; row: RecordRow }
   const value = row.values[field.id];
   const text = typeof scalar(value) === "string" ? (scalar(value) as string).trim() : "";
 
+  // Several numbers in one cell: the action asks which (Contacts' "which number?" sheet).
+  const [choosing, setChoosing] = useState<{ title: string; actions: SheetAction[] } | null>(null);
   const buttons: { key: string; label: string; icon: typeof Phone; onPress: () => void }[] = [];
   if (field.fieldType === "phone" && text) {
-    for (const a of phoneActions(text)) buttons.push({ key: a.kind, label: t(a.kind === "call" ? "fields.call" : "tables.whatsapp"), icon: a.kind === "call" ? Phone : MessageCircle, onPress: () => void Linking.openURL(a.url) });
+    for (const a of phoneActions(text)) {
+      const icon = a.kind === "call" ? Phone : MessageCircle;
+      buttons.push({
+        key: a.kind,
+        label: t(a.kind === "call" ? "fields.call" : "tables.whatsapp"),
+        icon,
+        onPress: () => {
+          if (a.targets.length === 1) return void Linking.openURL(a.targets[0].url);
+          setChoosing({
+            title: t(a.kind === "call" ? "contacts.choose.call" : "contacts.choose.whatsapp"),
+            actions: a.targets.map((target, i) => ({ key: String(i), icon, label: target.label, onPress: () => void Linking.openURL(target.url) })),
+          });
+        },
+      });
+    }
   }
   if (field.fieldType === "email" && text) buttons.push({ key: "mail", label: t("fields.writeEmail"), icon: Mail, onPress: () => void Linking.openURL(`mailto:${text}`) });
   if (field.fieldType === "url" && text) buttons.push({ key: "open", label: t("fields.openLink"), icon: ExternalLink, onPress: () => void Linking.openURL(/^https?:\/\//i.test(text) ? text : `https://${text}`) });
@@ -361,6 +377,7 @@ function ValueActions({ field, row }: { field: FieldDefinition; row: RecordRow }
           </Text>
         </Pressable>
       ))}
+      <ActionSheet open={choosing != null} title={choosing?.title ?? ""} actions={choosing?.actions ?? []} onClose={() => setChoosing(null)} testID={`tables-field-${field.id}-numbers`} />
     </View>
   );
 }

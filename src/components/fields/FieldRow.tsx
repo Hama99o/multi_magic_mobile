@@ -68,6 +68,7 @@ import { explainPick, pickDocuments, pickMedia } from "@/screens/pages/addFiles"
 import { useRichTextSession } from "@/stores/richTextSession.store";
 import { displayValue, formatBytes, joinDateTime, linkedRecords, optionsFor, scalar, selectedIds, splitDateTime, type KnownRecords } from "./display";
 import type { FieldWrites } from "./useFieldWrites";
+import { parsePhoneNumbers, telLink, whatsappLink } from "@/lib/phoneNumbers";
 
 const ICONS: Record<FieldType, LucideIcon> = {
   text: Type,
@@ -289,11 +290,19 @@ function TextSheet({ field, value, writes, onClose, testID }: { field: FieldDefi
     const v = saved.trim();
     if (!v) return [];
     if (kind === "phone") {
-      const digits = v.replace(/[^\d+]/g, "");
-      return [
-        { key: "call", label: t("fields.call"), icon: Phone, url: `tel:${digits}` },
-        { key: "whatsapp", label: "WhatsApp", icon: MessageCircle, url: `https://wa.me/${digits.replace(/^\+/, "")}` },
-      ];
+      // Each number of the cell on its own, as +E.164 (`lib/phoneNumbers.ts`):
+      // one number keeps the two plain buttons, several get a pair each.
+      const numbers = parsePhoneNumbers(v);
+      if (numbers.length === 1) {
+        return [
+          { key: "call", label: t("fields.call"), icon: Phone, url: telLink(numbers[0]) },
+          { key: "whatsapp", label: "WhatsApp", icon: MessageCircle, url: whatsappLink(numbers[0]) },
+        ];
+      }
+      return numbers.flatMap((n, i) => [
+        { key: `call-${i}`, label: t("fields.callNumber", { number: n.raw }), icon: Phone, url: telLink(n) },
+        { key: `whatsapp-${i}`, label: t("fields.whatsappNumber", { number: n.raw }), icon: MessageCircle, url: whatsappLink(n) },
+      ]);
     }
     if (kind === "email") return [{ key: "mail", label: t("fields.writeEmail"), icon: Mail, url: `mailto:${v}` }];
     if (kind === "url") return [{ key: "open", label: t("fields.openLink"), icon: Globe, url: /^https?:\/\//i.test(v) ? v : `https://${v}` }];

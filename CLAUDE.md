@@ -551,6 +551,29 @@ restored), `src/stores/lastPlace.store.ts` (kept on the phone),
 - **A form, an editor or a modal is not a place**: the screen under it is
   what reopens (`src/components/shell/CLAUDE.md`).
 
+## Sharing into the app (owner, 2026-11-29)
+
+**A share or intake path never fails in silence: every failure is said to
+the person, in their language.** A PDF shared from the Urssaf app on iOS
+opened "Opening what you shared…", then went home with nothing saved and
+nothing said: the extension's copy had failed, it logged it, and it opened
+the app with an empty list anyway.
+
+- **Native side** (`patches/expo-share-intent+8.0.1.patch`, the iOS
+  extension's Swift): a file it cannot capture is counted, never skipped, and
+  the count rides on the link to the app (`failed=N&received=M`). The
+  extension has no words in his language, so it counts and the app speaks.
+- **App side**: `app/share.tsx` says "couldn't receive" when nothing arrives
+  (at once on the marker or the module's error, else after `GIVE_UP_MS`);
+  `ShareIntentBridge` says how many were lost when some did arrive
+  (`stores/shareFailures.store.ts`). A share waiting for a sign-in has
+  arrived, so it is not a failure.
+- **Not a failure**: a plain sentence with no number or email is let go on
+  purpose (owner, 2026-11-12).
+- Swift cannot be built here: `src/__tests__/shareExtensionSwift.test.ts`
+  checks the patch AND the plugin's own generator. A change to the Swift is
+  NOT MEASURED until an iOS build on a real iPhone, and the report says so.
+
 ## Design
 
 `docs/design/README.md` is both the rules and the board — one folder per screen,

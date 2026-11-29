@@ -10,6 +10,7 @@ import { ShareIntentBridge } from "../ShareIntentBridge";
 import { useAuthStore } from "@/stores/auth.store";
 import { useSharedIntoContacts } from "@/stores/sharedIntoContacts.store";
 import { usePendingImport } from "../addFiles";
+import { useShareFailures } from "@/stores/shareFailures.store";
 
 const mockIntent: { current: { files: unknown[] | null; text: string | null } } = { current: { files: null, text: null } };
 const mockReset = jest.fn();
@@ -264,6 +265,29 @@ describe("a file that could not be read", () => {
   it("a readable photo with no size in its metadata still goes to Pages (it is checked on disk)", async () => {
     fs.__files.set("file:///tmp/p.jpg", "jpegbytes");
     mockIntent.current = { files: [{ path: "/tmp/p.jpg", mimeType: "image/jpeg", fileName: "p.jpg", size: null }], text: null };
+    render(<ShareIntentBridge />);
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/pages/save"));
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+});
+
+describe("files the iOS extension could not capture (the link's failed=N, 2026-11-29)", () => {
+  beforeEach(() => usePendingImport.getState().clear());
+  afterEach(() => useShareFailures.getState().set({ failed: 0, received: null }));
+
+  it("the ones that arrived go on to Pages, and the missing one is SAID, once", async () => {
+    useShareFailures.getState().set({ failed: 1, received: 1 });
+    mockIntent.current = { files: [{ path: "/tmp/p.jpg", mimeType: "image/jpeg", fileName: "p.jpg" }], text: null };
+    const view = render(<ShareIntentBridge />);
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/pages/save"));
+    expect(Alert.alert).toHaveBeenCalledWith("1 shared file wasn’t received", "Try again, or save it to Files and add it from Pages.");
+    expect(useShareFailures.getState().failed).toBe(0);
+    view.rerender(<ShareIntentBridge />);
+    expect(Alert.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it("no marker: no message", async () => {
+    mockIntent.current = { files: [{ path: "/tmp/p.jpg", mimeType: "image/jpeg", fileName: "p.jpg" }], text: null };
     render(<ShareIntentBridge />);
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/pages/save"));
     expect(Alert.alert).not.toHaveBeenCalled();

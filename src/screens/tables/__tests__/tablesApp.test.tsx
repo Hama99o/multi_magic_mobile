@@ -334,6 +334,48 @@ describe("a row (R1, R2)", () => {
     open.mockRestore();
   });
 
+  it("a local Afghan number reaches WhatsApp as +93, without its 0 (Hatiwal Sellers, 2026-11-29)", async () => {
+    mock.onGet(`${B}/records/501`).reply(200, { record: { ...scarf, values: { ...scarf.values, "5": { scalar_value: "0791234567" } } } });
+    const { Linking } = jest.requireActual<typeof import("react-native")>("react-native");
+    const open = jest.spyOn(Linking, "openURL").mockResolvedValue(true);
+    renderScreen(<RecordScreen />);
+    await screen.findByTestId("tables-record-title");
+    fireEvent.press(screen.getByTestId("tables-field-5-whatsapp"));
+    expect(open).toHaveBeenLastCalledWith("https://wa.me/93791234567");
+    fireEvent.press(screen.getByTestId("tables-field-5-call"));
+    expect(open).toHaveBeenLastCalledWith("tel:+93791234567");
+    expect(screen.queryByTestId("tables-field-5-numbers")).toBeNull(); // one number: one tap, no chooser
+    open.mockRestore();
+  });
+
+  it("two numbers in one cell: WhatsApp asks which, each number on its own (never glued)", async () => {
+    mock.onGet(`${B}/records/501`).reply(200, { record: { ...scarf, values: { ...scarf.values, "5": { scalar_value: "0791234567 / 0701234567" } } } });
+    const { Linking } = jest.requireActual<typeof import("react-native")>("react-native");
+    const open = jest.spyOn(Linking, "openURL").mockResolvedValue(true);
+    renderScreen(<RecordScreen />);
+    await screen.findByTestId("tables-record-title");
+    fireEvent.press(screen.getByTestId("tables-field-5-whatsapp"));
+    expect(open).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("tables-field-5-numbers")).toBeTruthy();
+    expect(screen.getByText("WhatsApp which number?")).toBeTruthy();
+    expect(screen.getByText("0791234567")).toBeTruthy();
+    fireEvent.press(screen.getByTestId("tables-field-5-numbers-1"));
+    expect(open).toHaveBeenLastCalledWith("https://wa.me/93701234567");
+    fireEvent.press(screen.getByTestId("tables-field-5-call"));
+    expect(screen.getByText("Call which number?")).toBeTruthy();
+    fireEvent.press(screen.getByTestId("tables-field-5-numbers-0"));
+    expect(open).toHaveBeenLastCalledWith("tel:+93791234567");
+    open.mockRestore();
+  });
+
+  it("a phone cell with no number in it offers no call and no WhatsApp", async () => {
+    mock.onGet(`${B}/records/501`).reply(200, { record: { ...scarf, values: { ...scarf.values, "5": { scalar_value: "n/a" } } } });
+    renderScreen(<RecordScreen />);
+    await screen.findByTestId("tables-record-title");
+    expect(screen.queryByTestId("tables-field-5-whatsapp")).toBeNull();
+    expect(screen.queryByTestId("tables-field-5-call")).toBeNull();
+  });
+
   it("links past the first 12 come from the relations call, each one opening its row", async () => {
     mock.onGet(`${B}/records/501/relations`).reply(200, { relations: [{ field_id: 3, field_name: "Supplier", table: { id: 12, name: "Offices", base_id: 3 }, limit: null, count: 13, records: Array.from({ length: 13 }, (_, i) => ({ id: 900 + i, title: `Office ${i + 1}`, fields: [] })) }] });
     renderScreen(<RecordScreen />);
@@ -362,6 +404,25 @@ describe("editing rows (increment 2)", () => {
     mock.onGet(`${B}/records/501`).reply(200, { record: scarf });
   });
   afterEach(() => jest.restoreAllMocks());
+
+  it("the phone's edit sheet offers each number of the cell on its own, normalised to +93", async () => {
+    mockParams.current = { table: "10", id: "501" };
+    mock.onGet(`${B}/bases`).reply(200, baseAs("editor"));
+    mock.onGet(`${B}/records/501`).reply(200, { record: { ...scarf, values: { ...scarf.values, "5": { scalar_value: "0791234567, 0701234567" } } } });
+    const { Linking } = jest.requireActual<typeof import("react-native")>("react-native");
+    const open = jest.spyOn(Linking, "openURL").mockResolvedValue(true);
+    renderScreen(<RecordScreen />);
+    await screen.findByTestId("tables-record-title");
+    await waitFor(() => expect(screen.getByTestId("tables-field-5").props.accessibilityState?.disabled).toBeFalsy());
+    fireEvent.press(screen.getByTestId("tables-field-5"));
+    expect(await screen.findByTestId("tables-field-5-sheet-input")).toBeTruthy();
+    expect(screen.queryByTestId("tables-field-5-sheet-whatsapp")).toBeNull();
+    fireEvent.press(screen.getByTestId("tables-field-5-sheet-whatsapp-1"));
+    expect(open).toHaveBeenLastCalledWith("https://wa.me/93701234567");
+    fireEvent.press(screen.getByTestId("tables-field-5-sheet-call-0"));
+    expect(open).toHaveBeenLastCalledWith("tel:+93791234567");
+    expect(screen.getByLabelText("WhatsApp 0701234567")).toBeTruthy();
+  });
 
   it("an editor changes a value through the row's own endpoint, never core's", async () => {
     mockParams.current = { table: "10", id: "501" };

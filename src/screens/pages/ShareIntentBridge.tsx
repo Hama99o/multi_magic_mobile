@@ -29,6 +29,7 @@ import { File } from "expo-file-system";
 import { useShareIntentContext } from "@/lib/shareIntent";
 import { useAuthStore } from "@/stores/auth.store";
 import { useSharedIntoContacts } from "@/stores/sharedIntoContacts.store";
+import { useShareFailures } from "@/stores/shareFailures.store";
 import { classifyShare, looksLikeVcard, parseCard, partitionShare, planShare, unreadableFile } from "@/screens/contacts/shareIn";
 import { splitCards } from "@/screens/contacts/importer";
 import { usePendingImport } from "./addFiles";
@@ -107,6 +108,11 @@ export function ShareIntentBridge() {
       const key = `files:${shared.map((f) => f.path).join("|")}`;
       if (handled.current === key) return;
       handled.current = key;
+
+      // Files the iOS extension could not capture at all (its link's
+      // `failed=N`): said once, while the ones that did arrive go on.
+      const notReceived = useShareFailures.getState().take();
+      if (notReceived) Alert.alert(t("shareDoor.notReceived", { count: notReceived }), t("shareDoor.notReceivedBody", { count: notReceived }));
 
       // A file that could not be read is said, and let go: never a silent
       // "1 file · 0 B" in Save to Pages, never an empty contact. The rest of

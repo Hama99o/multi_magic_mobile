@@ -1,26 +1,26 @@
 /**
- * What a phone value can do (the web's `cells.tsx:175-198` green WhatsApp
- * button, plus a call). Pure, so the URLs are tested, not eyeballed.
+ * What a phone value can do (the web's `cells.tsx` green WhatsApp button,
+ * plus a call). Pure, so the URLs are tested, not eyeballed.
+ *
+ * A cell can hold several numbers ("0791234567 / 0701234567"): each is
+ * parsed on its own by `lib/phoneNumbers.ts`, never glued into one.
  */
-export interface PhoneAction {
-  kind: "call" | "whatsapp";
+import { parsePhoneNumbers, telLink, whatsappLink, type ParsedPhone } from "@/lib/phoneNumbers";
+
+export type PhoneActionKind = "call" | "whatsapp";
+
+export interface PhoneTarget {
+  /** As written in the cell, for the chooser. */
+  label: string;
   url: string;
 }
 
-/** A number as typed ("+93 70 123 4567", "070-123") to the digits a link needs. */
-export function phoneDigits(raw: string): string {
-  const trimmed = raw.trim();
-  const digits = trimmed.replace(/[^\d]/g, "");
-  return trimmed.startsWith("+") ? `+${digits}` : digits;
-}
-
-export function phoneActions(raw: string): PhoneAction[] {
-  const number = phoneDigits(raw);
-  if (number.replace("+", "").length < 3) return [];
-  // wa.me takes the international number without "+" or leading zeros.
-  const wa = number.replace(/^\+/, "").replace(/^0+/, "");
+/** Per action, the numbers it can reach: one is a tap, several ask which. */
+export function phoneActions(raw: string): { kind: PhoneActionKind; targets: PhoneTarget[] }[] {
+  const numbers: ParsedPhone[] = parsePhoneNumbers(raw);
+  if (!numbers.length) return [];
   return [
-    { kind: "call", url: `tel:${number}` },
-    { kind: "whatsapp", url: `https://wa.me/${wa}` },
+    { kind: "call", targets: numbers.map((n) => ({ label: n.raw, url: telLink(n) })) },
+    { kind: "whatsapp", targets: numbers.map((n) => ({ label: n.raw, url: whatsappLink(n) })) },
   ];
 }

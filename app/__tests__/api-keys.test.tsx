@@ -135,3 +135,37 @@ it("says why a create failed when offline", async () => {
   fireEvent.press(screen.getByTestId("api-key-create"));
   expect(await screen.findByTestId("api-keys-error")).toHaveTextContent("Could not reach MultiMagic.");
 });
+
+// Owner, 2026-12-01: a third kind of key for the MM Clipper extension — it may
+// only create notes, and the server refuses it beside read or write.
+describe("the clip scope", () => {
+  it("makes a clip key on its own when Clip is picked", async () => {
+    jest.spyOn(developerApi, "createApiKey").mockResolvedValue({ key: key({ scopes: ["clip"] }), token: TOKEN });
+    renderScreen();
+    fireEvent.changeText(await screen.findByTestId("api-key-name"), "MM Clipper");
+    fireEvent.press(screen.getByTestId("api-key-scope-write"));
+    fireEvent.press(screen.getByTestId("api-key-scope-clip"));
+    expect(screen.getByTestId("api-key-scope-clip")).toHaveTextContent(/Clip \(create notes only\)/);
+    fireEvent.press(screen.getByTestId("api-key-create"));
+
+    await waitFor(() => expect(developerApi.createApiKey).toHaveBeenCalledWith("MM Clipper", ["clip"], null));
+  });
+
+  it("drops clip when read or write is picked after it", async () => {
+    jest.spyOn(developerApi, "createApiKey").mockResolvedValue({ key: key(), token: TOKEN });
+    renderScreen();
+    fireEvent.changeText(await screen.findByTestId("api-key-name"), "Agent");
+    fireEvent.press(screen.getByTestId("api-key-scope-clip"));
+    fireEvent.press(screen.getByTestId("api-key-scope-write"));
+    fireEvent.press(screen.getByTestId("api-key-create"));
+
+    await waitFor(() => expect(developerApi.createApiKey).toHaveBeenCalledWith("Agent", ["write"], null));
+  });
+
+  it("labels a clip key in the list as one that only creates notes", async () => {
+    jest.spyOn(developerApi, "apiKeys").mockResolvedValue([key({ id: 9, name: "MM Clipper", scopes: ["clip"] })]);
+    renderScreen();
+
+    expect(await screen.findByTestId("api-key-9")).toHaveTextContent(/Create notes only/);
+  });
+});

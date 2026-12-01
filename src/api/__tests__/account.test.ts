@@ -93,6 +93,14 @@ describe("API keys", () => {
     expect(listed).not.toHaveProperty("token");
     expect(listed.masked).toBe("fa_••••cret");
   });
+
+  it("keeps the clip scope of a key that may only create notes", async () => {
+    mock.onGet("/api/v1/api_keys").reply(200, {
+      api_keys: [{ id: 4, name: "MM Clipper", active: true, scopes: ["clip"], last_used_at: null, expires_at: null, created_at: null, token: "fa_••••clip" }],
+    });
+    const [listed] = await developerApi.apiKeys();
+    expect(listed.scopes).toEqual(["clip"]);
+  });
 });
 
 describe("follows", () => {

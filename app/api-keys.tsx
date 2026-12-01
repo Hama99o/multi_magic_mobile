@@ -127,8 +127,15 @@ export default function ApiKeys() {
     onError: (e) => setFailure(failureMessage(e, t("apiKeys.deleteFailed"))),
   });
 
+  // `clip` stands alone (the server refuses it beside read or write): picking
+  // it clears the others, picking read or write clears it, and unpicking it
+  // goes back to the safe default, read.
   const toggleScope = (scope: ApiScope) =>
-    setScopes((current) => (current.includes(scope) ? current.filter((s) => s !== scope) : [...current, scope]));
+    setScopes((current) => {
+      if (scope === "clip") return current.includes("clip") ? ["read"] : ["clip"];
+      const rest = current.filter((s) => s !== "clip");
+      return rest.includes(scope) ? rest.filter((s) => s !== scope) : [...rest, scope];
+    });
 
   const submit = () => {
     if (!name.trim()) {
@@ -218,6 +225,16 @@ export default function ApiKeys() {
             onPress={() => toggleScope("write")}
           />
         </View>
+        {/* Its own row: three described cards do not fit side by side on a phone. */}
+        <View style={{ flexDirection: "row" }}>
+          <Choice
+            testID="api-key-scope-clip"
+            label={t("apiKeys.clip")}
+            detail={t("apiKeys.clipDetail")}
+            selected={scopes.includes("clip")}
+            onPress={() => toggleScope("clip")}
+          />
+        </View>
         <Text variant="caption" tone="muted">
           {t("apiKeys.expiry")}
         </Text>
@@ -271,7 +288,11 @@ export default function ApiKeys() {
               title={k.name}
               detail={[
                 k.masked,
-                k.scopes.includes("write") ? t("apiKeys.readWrite") : t("apiKeys.readOnly"),
+                k.scopes.includes("clip")
+                  ? t("apiKeys.clipOnly")
+                  : k.scopes.includes("write")
+                    ? t("apiKeys.readWrite")
+                    : t("apiKeys.readOnly"),
                 k.lastUsedAt ? t("apiKeys.lastUsed", { when: relativeTime(k.lastUsedAt) }) : t("apiKeys.neverUsed"),
                 k.expiresAt ? expiryLabel(k.expiresAt, t, i18n.language) : null,
               ]

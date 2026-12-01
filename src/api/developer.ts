@@ -13,7 +13,8 @@
 import { http } from "./http";
 import { arr, id as parseId, obj, optStr, readableRows, str } from "./parse";
 
-export type ApiScope = "read" | "write";
+/** `clip`: a key for the MM Clipper extension, which may only create notes. It stands alone. */
+export type ApiScope = "read" | "write" | "clip";
 
 export interface ApiKey {
   id: number;
@@ -34,7 +35,7 @@ export interface NewApiKey {
 }
 
 function parseScopes(value: unknown): ApiScope[] {
-  return (Array.isArray(value) ? value : []).filter((s): s is ApiScope => s === "read" || s === "write");
+  return (Array.isArray(value) ? value : []).filter((s): s is ApiScope => s === "read" || s === "write" || s === "clip");
 }
 
 function parseApiKey(raw: unknown): ApiKey {

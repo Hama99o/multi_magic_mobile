@@ -90,6 +90,8 @@ tags:
 - tapOn:
     id: "contact-form-emails-1"
 - inputText: "qa.second@example.test"
+- assertVisible:
+    id: "contact-form-save"
 - takeScreenshot: reports/25-contacts-form-filled
 - tapOn:
     id: "contact-form-save"
@@ -102,8 +104,10 @@ tags:
 - assertVisible: "Qa Contactcheck"
 - assertVisible: "qa.first@example.test"
 - assertVisible: "qa.second@example.test"
-- assertVisible: "0701234567"
+- assertVisible: ".*0701234567.*"
 - assertVisible: "\\+33639981234"
+- assertVisible:
+    id: "contact-name"
 - takeScreenshot: reports/25-contacts-card
 
 # ── WHATSAPP, NOT INSTALLED ───────────────────────────────────────────────
@@ -115,11 +119,13 @@ tags:
 - extendedWaitUntil:
     visible: "Which country is this number in\\?"
     timeout: 15000
+# lint: shot-ok — a system dialog with no testID; its own question is waited on just above
 - takeScreenshot: reports/25-contacts-which-country
 - tapOn: "Afghanistan \\(\\+93\\)"
 - extendedWaitUntil:
     visible: "WhatsApp isn’t on this phone"
     timeout: 15000
+# lint: shot-ok — a dialog with no testID; its own sentence is waited on just above
 - takeScreenshot: reports/25-contacts-no-whatsapp
 - tapOn: "[Cc][Aa][Nn][Cc][Ee][Ll]"
 

@@ -160,7 +160,10 @@ const COMPOSED = [
   // The form (app/safezone/edit.tsx): t(`safezone.form.add|edit.${kind}`) and
   // t(`safezone.form.errors.${why}`) over `FormErrors` (forms.ts).
   ...["passwords", "payment_cards", "identities"].flatMap((v) => [`safezone.form.add.${v}`, `safezone.form.edit.${v}`]),
-  ...["required", "email", "date"].map((v) => `safezone.form.errors.${v}`),
+  ...["required", "email", "date", "iban", "bic", "customFields"].map((v) => `safezone.form.errors.${v}`),
+  // A card's bank details (web PR #41): t(`safezone.sections.${id}`) in item.tsx and edit.tsx.
+  ...["bank", "custom"].map((v) => `safezone.sections.${v}`),
+  ...["account_holder", "bank_name", "iban", "bic", "pin", "online_banking_id", "online_banking_password", "bank_phone"].map((v) => `safezone.field.${v}`),
   // …and over `FORM_FIELDS` (`screens/safezone/forms.ts`), which adds the title and the card's name.
   ...["title", "name", "username", "email", "password", "link", "note", "card_type", "card_number", "expiry_date", "cvv", "code", "type", "document_number", "issued_at", "expires_at"].map((v) => `safezone.field.${v}`),
   ...["passport", "national_id", "drivers_license", "residence_permit", "other"].map((v) => `safezone.identityTypes.${v}`),

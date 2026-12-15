@@ -15,8 +15,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = re.compile(rb"/(?:build|\.cxx|\.gradle|Pods|DerivedData)/")
 # An Expo config plugin is PUBLISHED as compiled JS in <pkg>/plugin/build/:
 # that is the package's source as shipped, not output of our build. Allowed
-# for .js files only (expo-share-intent target-name patch, 2026-11-14).
-PLUGIN_JS = re.compile(rb"^node_modules/[^/]+/plugin/build/\S+\.js$")
+# for .js files and the Swift templates the plugin copies into the iOS share
+# extension (expo-share-intent target-name patch 2026-11-14; its
+# ShareExtensionViewController.swift fix in 1.4.1).
+PLUGIN_JS = re.compile(rb"^node_modules/[^/]+/plugin/build/\S+\.(?:js|swift)$")
 LOCAL = re.compile(rb"/(?:home|Users)/[A-Za-z0-9._-]+/")
 FAILS = []
 

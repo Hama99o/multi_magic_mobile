@@ -7,25 +7,47 @@
  * (SECURITY.md §8). Behind the same gate as every SafeZone screen (PIN window,
  * capture blocked); a lock wipes the form. Secret fields are typed hidden,
  * with an eye; the password field has the web's generator.
+ *
+ * A card (web PR #41, 2026-12-15): « Bank details » (the IBAN checked with
+ * mod-97 and put in groups of four on leaving the field, the BIC's shape),
+ * « + Add a field » rows with a secret switch, and a copy key on every field.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, TextInput, View } from "react-native";
 import { useNav, useNavParams } from "@/lib/nav";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
-import { ChevronLeft, Eye, EyeOff, Wand, X } from "@/components/icons";
+import * as Clipboard from "expo-clipboard";
+import { ChevronLeft, Copy, Eye, EyeOff, Landmark, Plus, Trash2, Wand, X } from "@/components/icons";
 import { DateWheels } from "@/screens/calendar/pickers";
 import { Screen } from "@/components/ScreenContainer";
 import { Text } from "@/components/reusables/text";
 import { Button } from "@/components/reusables/button";
 import { useColors, useMetrics } from "@/hooks/useColors";
 import { FONTS } from "@/theme/fonts";
-import { SAFEZONE_KINDS, SafeZoneError, safezoneApi, safezoneKeys, type SafeZoneKind } from "@/api/safezone";
+import { SAFEZONE_KINDS, SafeZoneError, safezoneApi, safezoneKeys, type CustomField, type SafeZoneKind } from "@/api/safezone";
 import { failureMessage } from "@/api/failure";
 import { useSafezoneLock } from "@/stores/safezoneLock.store";
 import { SafeZoneGate } from "@/screens/safezone/SafeZoneGate";
-import { FORM_FIELDS, emptyForm, formFromItem, generatePassword, toPayload, validateForm, type FormField, type FormValues } from "@/screens/safezone/forms";
+import {
+  CUSTOM_LABEL_MAX,
+  CUSTOM_VALUE_MAX,
+  FORM_FIELDS,
+  MAX_CUSTOM_FIELDS,
+  customFieldsFromItem,
+  emptyForm,
+  formFromItem,
+  generatePassword,
+  toPayload,
+  validateCustomFields,
+  validateForm,
+  type FormField,
+  type FormValues,
+} from "@/screens/safezone/forms";
+import { formatIban, isValidBic, isValidIban, normalizeIban } from "@/screens/safezone/bankDetails";
+import { clipboardGuard } from "@/screens/safezone/clipboardGuard";
+import { Toast } from "@/screens/safezone/Toast";
 
 function useParams(): { kind: SafeZoneKind; id: number | null } | null {
   const params = useNavParams<{ kind?: string; id?: string }>();
@@ -77,13 +99,20 @@ function Form({ kind, id }: { kind: SafeZoneKind; id: number | null }) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [shown, setShown] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
+  // A second tap lands before `busy` re-renders: the ref closes that window.
+  const saving = useRef(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // A card's « + » rows, their errors and which secret ones are shown.
+  const [custom, setCustom] = useState<CustomField[]>([]);
+  const [customErrors, setCustomErrors] = useState<Record<number, string>>({});
+  const [toast, setToast] = useState<{ message: string; tone: "ok" | "error" } | null>(null);
 
   // A lock wipes what was typed or loaded.
   const firstEpoch = useRef(lockEpoch);
   useEffect(() => {
     if (lockEpoch === firstEpoch.current) return;
     setValues(id === null ? emptyForm(kind) : null);
+    setCustom([]);
     setShown({});
   }, [lockEpoch, id, kind]);
 
@@ -93,7 +122,10 @@ function Form({ kind, id }: { kind: SafeZoneKind; id: number | null }) {
     try {
       safezoneApi
         .show(kind, id, token())
-        .then((item) => setValues(formFromItem(item)))
+        .then((item) => {
+          setCustom(customFieldsFromItem(item));
+          setValues(formFromItem(item));
+        })
         .catch((e: unknown) => setFailure(failureMessage(e, t("safezone.itemFailed"))));
     } catch (e) {
       setFailure(failureMessage(e, t("safezone.itemFailed")));
@@ -123,54 +155,129 @@ function Form({ kind, id }: { kind: SafeZoneKind; id: number | null }) {
     });
   };
 
+  /** The IBAN goes into groups of four on leaving it; a wrong IBAN or BIC says so at once. */
+  const blur = (key: string) => {
+    const v = (values[key] ?? "").trim();
+    if (key === "iban" && v) {
+      set("iban", formatIban(v));
+      if (!isValidIban(v)) setErrors((e) => ({ ...e, iban: t("safezone.form.errors.iban") }));
+    }
+    if (key === "bic" && v && !isValidBic(v)) setErrors((e) => ({ ...e, bic: t("safezone.form.errors.bic") }));
+  };
+
+  /** Copy what is typed: a secret through the clearing guard, the IBAN without spaces. */
+  const copyValue = async (text: string, secret: boolean) => {
+    if (!text) return;
+    try {
+      if (secret) await clipboardGuard.copy(text);
+      else await Clipboard.setStringAsync(text);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+      setToast({ message: secret ? t("safezone.toast.copiedSecret", { seconds: 30 }) : t("safezone.toast.copied"), tone: "ok" });
+    } catch {
+      setToast({ message: t("safezone.copyFailed"), tone: "error" });
+    }
+  };
+
+  const setRow = (index: number, patch: Partial<CustomField>) => {
+    setCustom((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+    if (patch.label !== undefined || patch.value !== undefined) {
+      setCustomErrors((e) => {
+        if (!e[index]) return e;
+        const next = { ...e };
+        delete next[index];
+        return next;
+      });
+    }
+  };
+  const removeRow = (index: number) => {
+    setCustom((rows) => rows.filter((_, i) => i !== index));
+    setCustomErrors({});
+    setShown((s) => Object.fromEntries(Object.entries(s).filter(([k]) => !k.startsWith("custom-"))));
+  };
+
   const save = async () => {
+    if (saving.current) return;
     const found = validateForm(kind, values);
-    if (Object.keys(found).length) {
+    const foundCustom = kind === "payment_cards" ? validateCustomFields(custom) : {};
+    if (Object.keys(found).length || Object.keys(foundCustom).length) {
       setErrors(Object.fromEntries(Object.entries(found).map(([k, why]) => [k, t(`safezone.form.errors.${why}`)])));
+      setCustomErrors(Object.fromEntries(Object.keys(foundCustom).map((i) => [i, t("safezone.form.errors.label")])));
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => undefined);
       return;
     }
+    saving.current = true;
     setBusy(true);
     setFailure(null);
     try {
-      const payload = toPayload(kind, values);
+      const payload = toPayload(kind, values, kind === "payment_cards" ? custom : undefined);
       const saved = id === null ? await safezoneApi.create(kind, payload, token()) : await safezoneApi.update(kind, id, payload, token());
       void queryClient.invalidateQueries({ queryKey: safezoneKeys.lists() });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
       setValues(null); // nothing typed stays in memory
+      setCustom([]);
       if (id === null) router.replace({ pathname: "/safezone/item", params: { kind, id: String(saved.id) } });
       else router.back();
     } catch (e) {
       if (e instanceof SafeZoneError && e.kind === "invalid" && Object.keys(e.fields).length) {
-        setErrors(Object.fromEntries(Object.entries(e.fields).map(([k, msgs]) => [k, msgs.join(" ")])));
+        // The server's English for the IBAN, the BIC and the « + » rows is
+        // said in the reader's words, as the web's drawer does.
+        const own: Record<string, string> = { iban: "iban", bic: "bic", custom_fields: "customFields" };
+        const next = Object.fromEntries(Object.entries(e.fields).map(([k, msgs]) => [k, own[k] ? t(`safezone.form.errors.${own[k]}`) : msgs.join(" ")]));
+        setErrors(next);
+        if (next.custom_fields) setFailure(next.custom_fields);
       } else {
         setFailure(failureMessage(e, t("safezone.form.saveFailed")));
       }
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   };
 
+  const isCard = kind === "payment_cards";
+  const firstBank = FORM_FIELDS[kind].find((f) => f.section === "bank")?.key;
+  const renderField = (field: FormField): ReactNode => (
+    <FieldInput
+      key={field.key}
+      field={field}
+      value={values[field.key] ?? ""}
+      error={errors[field.key]}
+      shown={Boolean(shown[field.key])}
+      onToggle={() => setShown((s) => ({ ...s, [field.key]: !s[field.key] }))}
+      onChange={(v) => set(field.key, v)}
+      onBlur={field.key === "iban" || field.key === "bic" ? () => blur(field.key) : undefined}
+      onCopy={isCard && !field.options ? () => void copyValue(field.key === "iban" ? normalizeIban(values.iban) : (values[field.key] ?? "").trim(), Boolean(field.secret)) : undefined}
+      onGenerate={
+        kind === "passwords" && field.key === "password"
+          ? () => {
+              set("password", generatePassword());
+              void Haptics.selectionAsync().catch(() => undefined);
+            }
+          : undefined
+      }
+    />
+  );
+
   return (
+    <View style={{ flex: 1 }}>
     <ScrollView testID="safezone-form" contentContainerStyle={{ gap: metrics.space.md, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
       {FORM_FIELDS[kind].map((field) => (
-        <FieldInput
-          key={field.key}
-          field={field}
-          value={values[field.key] ?? ""}
-          error={errors[field.key]}
-          shown={Boolean(shown[field.key])}
-          onToggle={() => setShown((s) => ({ ...s, [field.key]: !s[field.key] }))}
-          onChange={(v) => set(field.key, v)}
-          onGenerate={
-            kind === "passwords" && field.key === "password"
-              ? () => {
-                  set("password", generatePassword());
-                  void Haptics.selectionAsync().catch(() => undefined);
-                }
-              : undefined
-          }
-        />
+        <View key={field.key} style={{ gap: metrics.space.md }}>
+          {field.key === firstBank ? <SectionTitle id="bank" /> : null}
+          {isCard && field.key === "note" ? (
+            <CustomFields
+              rows={custom}
+              errors={customErrors}
+              shown={shown}
+              onToggle={(i) => setShown((s) => ({ ...s, [`custom-${i}`]: !s[`custom-${i}`] }))}
+              onChange={setRow}
+              onRemove={removeRow}
+              onAdd={() => setCustom((rows) => (rows.length >= MAX_CUSTOM_FIELDS ? rows : [...rows, { label: "", value: "", secret: false }]))}
+              onCopy={(row) => void copyValue(row.value, row.secret)}
+            />
+          ) : null}
+          {renderField(field)}
+        </View>
       ))}
       {failure ? (
         <Text testID="safezone-form-failure" tone="danger" accessibilityLiveRegion="polite">
@@ -182,11 +289,135 @@ function Form({ kind, id }: { kind: SafeZoneKind; id: number | null }) {
         {t("safezone.form.hint")}
       </Text>
     </ScrollView>
+    {toast ? <Toast message={toast.message} tone={toast.tone} onDone={() => setToast(null)} /> : null}
+    </View>
+  );
+}
+
+function SectionTitle({ id }: { id: "bank" | "custom" }) {
+  const colors = useColors();
+  const metrics = useMetrics();
+  const { t } = useTranslation();
+  return (
+    <View testID={`safezone-form-section-${id}`} style={{ flexDirection: "row", alignItems: "center", gap: metrics.space.sm, paddingTop: metrics.space.sm }}>
+      {id === "bank" ? <Landmark size={18} color={colors.accent} /> : <Plus size={18} color={colors.accent} />}
+      <Text variant="label" accessibilityRole="header" style={{ fontWeight: "700" }}>
+        {t(`safezone.sections.${id}`)}
+      </Text>
+    </View>
+  );
+}
+
+/**
+ * « + Add a field » (web PR #41): a label and a value per row, a Secret
+ * switch that types the value hidden (with an eye), a copy key and a remove
+ * key. At most 30 rows, as the server allows.
+ */
+function CustomFields({
+  rows, errors, shown, onToggle, onChange, onRemove, onAdd, onCopy,
+}: {
+  rows: CustomField[];
+  errors: Record<number, string>;
+  shown: Record<string, boolean>;
+  onToggle: (index: number) => void;
+  onChange: (index: number, patch: Partial<CustomField>) => void;
+  onRemove: (index: number) => void;
+  onAdd: () => void;
+  onCopy: (row: CustomField) => void;
+}) {
+  const colors = useColors();
+  const metrics = useMetrics();
+  const { t } = useTranslation();
+  const icon = { width: 44, height: 48, alignItems: "center" as const, justifyContent: "center" as const };
+  const box = { flexDirection: "row" as const, alignItems: "center" as const, borderWidth: 1, borderRadius: metrics.radius.md, backgroundColor: colors.surface, paddingLeft: metrics.space.md };
+  const input = { flex: 1, minHeight: 48, paddingVertical: metrics.space.sm, color: colors.ink, fontSize: 16 };
+  return (
+    <View style={{ gap: metrics.space.md }}>
+      <SectionTitle id="custom" />
+      {rows.map((row, i) => {
+        const hidden = row.secret && !shown[`custom-${i}`];
+        const name = row.label.trim() || t("safezone.form.custom.value");
+        return (
+          <View key={i} testID={`safezone-form-custom-${i}`} style={{ gap: metrics.space.xs, padding: metrics.space.sm, borderRadius: metrics.radius.md, borderWidth: 1, borderColor: errors[i] ? colors.danger : colors.border }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: metrics.space.xs }}>
+              <View style={[box, { flex: 1, borderColor: errors[i] ? colors.danger : colors.border }]}>
+                <TextInput
+                  testID={`safezone-form-custom-${i}-label`}
+                  value={row.label}
+                  onChangeText={(v) => onChange(i, { label: v })}
+                  placeholder={t("safezone.form.custom.label")}
+                  placeholderTextColor={colors.inkMuted}
+                  maxLength={CUSTOM_LABEL_MAX}
+                  accessibilityLabel={t("safezone.form.custom.label")}
+                  style={input}
+                />
+              </View>
+              <Pressable
+                testID={`safezone-form-custom-${i}-secret`}
+                onPress={() => onChange(i, { secret: !row.secret })}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: row.secret }}
+                accessibilityLabel={t("safezone.form.custom.secret")}
+                accessibilityHint={t("safezone.form.custom.secretHint")}
+                style={{ minHeight: 40, paddingHorizontal: metrics.space.sm, justifyContent: "center", borderRadius: 999, borderWidth: 1, borderColor: row.secret ? colors.accent : colors.border, backgroundColor: row.secret ? colors.accent : "transparent" }}
+              >
+                <Text variant="caption" tone={row.secret ? "onAccent" : "default"}>{t("safezone.form.custom.secret")}</Text>
+              </Pressable>
+              <Pressable testID={`safezone-form-custom-${i}-remove`} onPress={() => onRemove(i)} accessibilityRole="button" accessibilityLabel={t("safezone.form.custom.remove")} style={{ width: 40, height: 48, alignItems: "center", justifyContent: "center" }}>
+                <Trash2 size={18} color={colors.danger} />
+              </Pressable>
+            </View>
+            <View style={[box, { borderColor: colors.border }]}>
+              <TextInput
+                testID={`safezone-form-custom-${i}-value`}
+                value={row.value}
+                onChangeText={(v) => onChange(i, { value: v })}
+                placeholder={t("safezone.form.custom.value")}
+                placeholderTextColor={colors.inkMuted}
+                secureTextEntry={hidden}
+                maxLength={CUSTOM_VALUE_MAX}
+                autoCapitalize={row.secret ? "none" : "sentences"}
+                autoCorrect={!row.secret}
+                autoComplete={row.secret ? "off" : undefined}
+                importantForAutofill={row.secret ? "no" : undefined}
+                accessibilityLabel={name}
+                style={input}
+              />
+              {row.secret ? (
+                <Pressable testID={`safezone-form-custom-${i}-reveal`} onPress={() => onToggle(i)} accessibilityRole="button" accessibilityLabel={hidden ? t("safezone.reveal", { field: name }) : t("safezone.hide", { field: name })} style={icon}>
+                  {hidden ? <Eye size={20} color={colors.accent} /> : <EyeOff size={20} color={colors.accent} />}
+                </Pressable>
+              ) : null}
+              <Pressable testID={`safezone-form-custom-${i}-copy`} onPress={() => onCopy(row)} accessibilityRole="button" accessibilityLabel={t("safezone.copy", { field: name })} style={icon}>
+                <Copy size={20} color={colors.accent} />
+              </Pressable>
+            </View>
+            {errors[i] ? (
+              <Text testID={`safezone-form-custom-${i}-error`} tone="danger" variant="caption" accessibilityLiveRegion="polite">
+                {errors[i]}
+              </Text>
+            ) : null}
+          </View>
+        );
+      })}
+      {rows.length < MAX_CUSTOM_FIELDS ? (
+        <Pressable
+          testID="safezone-form-custom-add"
+          onPress={onAdd}
+          accessibilityRole="button"
+          accessibilityLabel={t("safezone.form.custom.add")}
+          style={{ flexDirection: "row", alignItems: "center", gap: metrics.space.sm, alignSelf: "flex-start", minHeight: 44, paddingHorizontal: metrics.space.md, borderRadius: 999, borderWidth: 1, borderStyle: "dashed", borderColor: colors.accent }}
+        >
+          <Plus size={18} color={colors.accent} />
+          <Text variant="label" tone="accent">{t("safezone.form.custom.add")}</Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 
 function FieldInput({
-  field, value, error, shown, onToggle, onChange, onGenerate,
+  field, value, error, shown, onToggle, onChange, onBlur, onCopy, onGenerate,
 }: {
   field: FormField;
   value: string;
@@ -194,6 +425,9 @@ function FieldInput({
   shown: boolean;
   onToggle: () => void;
   onChange: (v: string) => void;
+  onBlur?: () => void;
+  /** A card's fields each have a copy key (web PR #41). */
+  onCopy?: () => void;
   onGenerate?: () => void;
 }) {
   const colors = useColors();
@@ -241,6 +475,7 @@ function FieldInput({
           testID={`safezone-form-field-${field.key}`}
           value={value}
           onChangeText={onChange}
+          onBlur={onBlur}
           // The card's expiry, as the web's drawer asks for it, in the reader's language.
           placeholder={field.key === "expiry_date" ? t("safezone.form.expiryPlaceholder") : undefined}
           placeholderTextColor={colors.inkMuted}
@@ -248,8 +483,8 @@ function FieldInput({
           maxLength={field.maxLength}
           multiline={field.multiline}
           keyboardType={field.keyboard ?? "default"}
-          autoCapitalize={field.keyboard || field.secret ? "none" : "sentences"}
-          autoCorrect={!field.secret && !field.keyboard}
+          autoCapitalize={field.capitals ? "characters" : field.keyboard || field.secret ? "none" : "sentences"}
+          autoCorrect={!field.secret && !field.keyboard && !field.capitals}
           // No keyboard learning, no autofill suggestions for a secret.
           autoComplete={field.secret ? "off" : undefined}
           importantForAutofill={field.secret ? "no" : undefined}
@@ -264,6 +499,11 @@ function FieldInput({
         {field.secret ? (
           <Pressable testID={`safezone-form-reveal-${field.key}`} onPress={onToggle} accessibilityRole="button" accessibilityLabel={shown ? t("safezone.hide", { field: label }) : t("safezone.reveal", { field: label })} style={{ width: 44, height: 48, alignItems: "center", justifyContent: "center" }}>
             {shown ? <EyeOff size={20} color={colors.accent} /> : <Eye size={20} color={colors.accent} />}
+          </Pressable>
+        ) : null}
+        {onCopy ? (
+          <Pressable testID={`safezone-form-copy-${field.key}`} onPress={onCopy} accessibilityRole="button" accessibilityLabel={t("safezone.copy", { field: label })} style={{ width: 44, height: 48, alignItems: "center", justifyContent: "center" }}>
+            <Copy size={20} color={colors.accent} />
           </Pressable>
         ) : null}
       </View>

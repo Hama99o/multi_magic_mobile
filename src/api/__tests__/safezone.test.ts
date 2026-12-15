@@ -81,7 +81,7 @@ describe("lists: the phone masks, whatever the server sends", () => {
     const page = await safezoneApi.list("payment_cards", { token: "t" });
     holdsNoSecret(page);
     expect(page.rows[0]).toEqual({
-      kind: "payment_cards", id: 21, name: "Visa", cardType: "credit_card", expiry: "12/29", last4: "4242",
+      kind: "payment_cards", id: 21, name: "Visa", cardType: "credit_card", expiry: "12/29", last4: "4242", ibanLast4: null,
       updatedAt: "2026-11-09T10:00:00Z",
     });
   });
@@ -128,9 +128,70 @@ describe("lists: the phone masks, whatever the server sends", () => {
   it("names every secret field the server has", () => {
     expect(SECRET_FIELDS).toEqual({
       passwords: ["password"],
-      payment_cards: ["card_number", "cvv", "code"],
+      payment_cards: ["card_number", "cvv", "code", "pin", "online_banking_id", "online_banking_password"],
       identities: ["document_number"],
     });
+  });
+});
+
+// Web PR #41 (2026-12-15): a card's bank details and its « + » rows.
+const bankCard = {
+  ...plaintextCard,
+  account_holder: "Test Holder", bank_name: "Example Bank", iban: "FR7630006000011234567890189", bic: "BNPAFRPP",
+  pin: "4321", online_banking_id: "client-0042", online_banking_password: "bank-pass-secret", bank_phone: "+33 1 00 00 00 00",
+  custom_fields: [
+    { label: "Locker", value: "B12", secret: false },
+    { label: "Safe code", value: "safe-code-secret", secret: true },
+  ],
+};
+
+describe("a card's bank details", () => {
+  it("a plaintext list row keeps the IBAN's last four and nothing else of the bank details", async () => {
+    mock.onGet(`${BASE}/payment_cards`).reply(200, { payment_cards: [bankCard], meta: pagy() });
+    const page = await safezoneApi.list("payment_cards", { token: "t" });
+    const text = JSON.stringify(page);
+    for (const s of ["FR7630006000011234567890189", "4321", "client-0042", "bank-pass-secret", "safe-code-secret", "Locker", "Example Bank"]) {
+      expect(text).not.toContain(s);
+    }
+    expect(page.rows[0]).toMatchObject({ last4: "4242", ibanLast4: "0189" });
+  });
+
+  it("reads the masked view's iban_last4", async () => {
+    mock.onGet(`${BASE}/payment_cards`).reply(200, {
+      payment_cards: [{ ...bankCard, card_number: null, iban: null, pin: null, online_banking_id: null, online_banking_password: null, card_last4: "1881", iban_last4: "7777" }],
+      meta: pagy(),
+    });
+    expect((await safezoneApi.list("payment_cards", { token: "t" })).rows[0]).toMatchObject({ last4: "1881", ibanLast4: "7777" });
+  });
+
+  it("the item has the bank section, then the custom rows with their own labels, then the note", async () => {
+    mock.onGet(`${BASE}/payment_cards/21`).reply(200, { ...bankCard, note: "a note" });
+    const item = await safezoneApi.show("payment_cards", 21, "tok");
+    expect(item.fields.map((f) => [f.key, f.secret, f.section ?? null])).toEqual([
+      ["card_type", false, null],
+      ["card_number", true, null],
+      ["expiry_date", false, null],
+      ["cvv", true, null],
+      ["code", true, null],
+      ["account_holder", false, "bank"],
+      ["bank_name", false, "bank"],
+      ["iban", false, "bank"],
+      ["bic", false, "bank"],
+      ["pin", true, "bank"],
+      ["online_banking_id", true, "bank"],
+      ["online_banking_password", true, "bank"],
+      ["bank_phone", false, "bank"],
+      ["custom-0", false, "custom"],
+      ["custom-1", true, "custom"],
+      ["note", false, null],
+    ]);
+    expect(item.fields.find((f) => f.key === "custom-1")).toMatchObject({ label: "Safe code", value: "safe-code-secret" });
+  });
+
+  it("a card saved before the bank details reads as it did", async () => {
+    mock.onGet(`${BASE}/payment_cards/21`).reply(200, { ...plaintextCard, custom_fields: null });
+    const item = await safezoneApi.show("payment_cards", 21, "tok");
+    expect(item.fields.map((f) => f.key)).toEqual(["card_type", "card_number", "expiry_date", "cvv", "code"]);
   });
 });
 

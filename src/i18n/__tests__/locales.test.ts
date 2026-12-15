@@ -158,6 +158,11 @@ const SAME_IN_BOTH = new Set([
   "contacts.title",
   // SafeZone: the product's name.
   "safezone.title",
+  // A card's bank details (web PR #41): the web's French keeps "IBAN",
+  // "BIC / SWIFT" and "Secret" too.
+  "safezone.field.iban",
+  "safezone.field.bic",
+  "safezone.form.custom.secret",
   "contacts.labels.fax",
   "contacts.actions.whatsapp",
   "contacts.list.exportTitle",

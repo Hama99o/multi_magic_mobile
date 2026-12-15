@@ -7,13 +7,18 @@
  *   payment_card  name*   card_type (credit|debit)  card_number (19)  cvv (4)
  *                 expiry_date ("MM/YY")  code (billing code)  note
  *   identity      type (5)  document_number*  issued_at  expires_at  note
+ * A card's bank details and « + » rows (web PR #41, 2026-12-15):
+ *                 account_holder  bank_name  iban (mod-97)  bic  pin*  online_banking_id*
+ *                 online_banking_password*  bank_phone  custom_fields [{label, value, secret}]
+ *                 (* secret)
  * Pure: the screen holds the values in its own state, never in a cache.
  */
 import * as Crypto from "expo-crypto";
-import type { SafeZoneItem, SafeZoneKind } from "@/api/safezone";
+import type { CustomField, SafeZoneItem, SafeZoneKind, SafeZonePayload } from "@/api/safezone";
+import { formatIban, isValidBic, isValidIban, normalizeIban } from "./bankDetails";
 
 export type FormValues = Record<string, string>;
-export type FormErrors = Record<string, "required" | "email" | "date">;
+export type FormErrors = Record<string, "required" | "email" | "date" | "iban" | "bic">;
 
 export interface FormField {
   key: string;
@@ -21,7 +26,11 @@ export interface FormField {
   secret?: boolean;
   multiline?: boolean;
   maxLength?: number;
-  keyboard?: "default" | "email-address" | "number-pad" | "url";
+  keyboard?: "default" | "email-address" | "number-pad" | "url" | "phone-pad";
+  /** A card's « Bank details » section. */
+  section?: "bank";
+  /** Typed in capitals (an IBAN, a BIC). */
+  capitals?: boolean;
   /** A choice among the server's values (rendered as chips). */
   options?: readonly string[];
   /** YYYY-MM-DD (the web's <input type="date">), picked on the Calendar's date wheels. */
@@ -50,6 +59,15 @@ export const FORM_FIELDS: Record<SafeZoneKind, readonly FormField[]> = {
     { key: "cvv", maxLength: 4, keyboard: "number-pad", secret: true, mono: true },
     { key: "expiry_date" },
     { key: "code", secret: true },
+    { key: "account_holder", section: "bank" },
+    { key: "bank_name", section: "bank" },
+    // 34 characters at most, plus the spaces of the groups of four.
+    { key: "iban", section: "bank", mono: true, capitals: true, maxLength: 64 },
+    { key: "bic", section: "bank", mono: true, capitals: true, maxLength: 20 },
+    { key: "pin", section: "bank", secret: true, mono: true, keyboard: "number-pad", maxLength: 12 },
+    { key: "online_banking_id", section: "bank", secret: true },
+    { key: "online_banking_password", section: "bank", secret: true },
+    { key: "bank_phone", section: "bank", keyboard: "phone-pad" },
     { key: "note", multiline: true },
   ],
   identities: [
@@ -75,7 +93,27 @@ export function formFromItem(item: SafeZoneItem): FormValues {
   const values = emptyForm(item.kind);
   if (item.title) values[TITLE_KEY[item.kind]] = item.title;
   for (const field of item.fields) if (field.key in values) values[field.key] = field.value;
+  if (values.iban) values.iban = formatIban(values.iban);
   return values;
+}
+
+/** The server's caps (`SafezoneApp::PaymentCard`). */
+export const MAX_CUSTOM_FIELDS = 30;
+export const CUSTOM_LABEL_MAX = 80;
+export const CUSTOM_VALUE_MAX = 2000;
+
+/** A card's « + » rows, for the form. */
+export function customFieldsFromItem(item: SafeZoneItem): CustomField[] {
+  return item.fields.filter((f) => f.section === "custom").map((f) => ({ label: f.label ?? "", value: f.value, secret: f.secret }));
+}
+
+/** A value needs a label (the server refuses it otherwise); an empty row is dropped at send. */
+export function validateCustomFields(rows: readonly CustomField[]): Record<number, "label"> {
+  const errors: Record<number, "label"> = {};
+  rows.forEach((row, i) => {
+    if (!row.label.trim() && row.value.trim()) errors[i] = "label";
+  });
+  return errors;
 }
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -93,14 +131,30 @@ export function validateForm(kind: SafeZoneKind, values: FormValues): FormErrors
     if (f.required && !v) errors[f.key] = "required";
     else if (v && f.keyboard === "email-address" && !EMAIL.test(v)) errors[f.key] = "email";
     else if (v && f.date && !isRealDate(v)) errors[f.key] = "date";
+    else if (v && f.key === "iban" && !isValidIban(v)) errors[f.key] = "iban";
+    else if (v && f.key === "bic" && !isValidBic(v)) errors[f.key] = "bic";
   }
   return errors;
 }
 
-/** `{ password: {...} }`: only the permitted keys, trimmed (a secret keeps its inner spaces). */
-export function toPayload(kind: SafeZoneKind, values: FormValues): Record<string, Record<string, string>> {
-  const body: Record<string, string> = {};
+/**
+ * `{ password: {...} }`: only the permitted keys, trimmed (a secret keeps its
+ * inner spaces). A card's IBAN and BIC go without spaces, in capitals, and
+ * its « + » rows as `custom_fields`, empty rows dropped; an emptied list is
+ * sent as `[]`, which the server reads as "clear it".
+ */
+export function toPayload(kind: SafeZoneKind, values: FormValues, customFields?: readonly CustomField[]): SafeZonePayload {
+  const body: Record<string, string | CustomField[]> = {};
   for (const f of FORM_FIELDS[kind]) body[f.key] = (values[f.key] ?? "").trim();
+  if (kind === "payment_cards") {
+    body.iban = normalizeIban(values.iban);
+    body.bic = normalizeIban(values.bic);
+    if (customFields) {
+      body.custom_fields = customFields
+        .map((row) => ({ label: row.label.trim(), value: row.value, secret: row.secret }))
+        .filter((row) => row.label || row.value.trim());
+    }
+  }
   return { [PAYLOAD_ROOT[kind]]: body };
 }
 

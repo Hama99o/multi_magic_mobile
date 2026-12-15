@@ -212,7 +212,7 @@ describe("a card's expiry", () => {
 describe("a row's second line", () => {
   const t = (k: string) => ({ "safezone.cardTypes.credit_card": "Credit card", "safezone.cardTypes.debit_card": "Debit card" })[k] ?? k;
   it("a card: its last four, credit or debit, and the expiry, as the web's row", () => {
-    expect(rowSubtitle({ kind: "payment_cards", id: 1, name: "Visa", cardType: "credit_card", expiry: "12/29", last4: "4242", updatedAt: null }, t)).toBe("•••• 4242 · Credit card · 12/29");
-    expect(rowSubtitle({ kind: "payment_cards", id: 1, name: "Visa", cardType: null, expiry: null, last4: null, updatedAt: null }, t)).toBe("••••••••");
+    expect(rowSubtitle({ kind: "payment_cards", id: 1, name: "Visa", cardType: "credit_card", expiry: "12/29", last4: "4242", ibanLast4: null, updatedAt: null }, t)).toBe("•••• 4242 · Credit card · 12/29");
+    expect(rowSubtitle({ kind: "payment_cards", id: 1, name: "Visa", cardType: null, expiry: null, last4: null, ibanLast4: null, updatedAt: null }, t)).toBe("••••••••");
   });
 });

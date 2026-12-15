@@ -33,7 +33,10 @@ export const SAFEZONE_KINDS: readonly SafeZoneKind[] = ["passwords", "payment_ca
 
 export const SECRET_FIELDS: Record<SafeZoneKind, readonly string[]> = {
   passwords: ["password"],
-  payment_cards: ["card_number", "cvv", "code"],
+  // The bank details' secrets (web PR #41, 2026-12-15): the card PIN and the
+  // online-banking login. The IBAN is shown on the item as the web shows it,
+  // but never reaches a list row: `stripSecrets` keeps its last four only.
+  payment_cards: ["card_number", "cvv", "code", "pin", "online_banking_id", "online_banking_password"],
   identities: ["document_number"],
 };
 
@@ -70,6 +73,8 @@ export interface CardRow {
   cardType: string | null;
   expiry: string | null;
   last4: string | null;
+  /** The IBAN's last four (the masked view's `iban_last4`), for the row's quick copy. */
+  ibanLast4: string | null;
   updatedAt: string | null;
 }
 export interface IdentityRow {
@@ -96,7 +101,21 @@ export interface SecretField {
   secret: boolean;
   /** A web address the screen may open. */
   link?: boolean;
+  /** Where the item shows it: a card's « Bank details », or its « + » rows. */
+  section?: "bank" | "custom";
+  /** A « + » row's own label, typed by the person (its key is `custom-<i>`). */
+  label?: string;
 }
+
+/** A card's « + Add a field » row, as the server stores it (`custom_fields`). */
+export interface CustomField {
+  label: string;
+  value: string;
+  secret: boolean;
+}
+
+/** A create/update body: `{ payment_card: { …, custom_fields: [...] } }`. */
+export type SafeZonePayload = Record<string, Record<string, string | CustomField[]>>;
 export interface SafeZoneItem {
   kind: SafeZoneKind;
   id: number;
@@ -264,7 +283,8 @@ export function stripSecrets(kind: SafeZoneKind, raw: unknown): SafeZoneRow {
   if (kind === "payment_cards") {
     return {
       kind, id: rowId, name: optStr(r.name), cardType: optStr(r.card_type), expiry: optStr(r.expiry_date),
-      last4: optStr(r.card_last4) ?? last4(r.card_number), updatedAt,
+      last4: optStr(r.card_last4) ?? last4(r.card_number),
+      ibanLast4: optStr(r.iban_last4) ?? last4(r.iban), updatedAt,
     };
   }
   return {
@@ -278,7 +298,11 @@ export function stripSecrets(kind: SafeZoneKind, raw: unknown): SafeZoneRow {
 /** Display order per kind; `title` is the heading, not a row. */
 const ITEM_FIELDS: Record<SafeZoneKind, readonly string[]> = {
   passwords: ["username", "email", "password", "link", "note"],
-  payment_cards: ["card_type", "card_number", "expiry_date", "cvv", "code", "note"],
+  payment_cards: [
+    "card_type", "card_number", "expiry_date", "cvv", "code",
+    "account_holder", "bank_name", "iban", "bic", "pin", "online_banking_id", "online_banking_password", "bank_phone",
+    "custom_fields", "note",
+  ],
   identities: ["type", "document_number", "issued_at", "expires_at", "note"],
 };
 const TITLE: Record<SafeZoneKind, string> = { passwords: "title", payment_cards: "name", identities: "type" };
@@ -288,14 +312,40 @@ function toItem(kind: SafeZoneKind, raw: unknown): SafeZoneItem {
   const secrets = SECRET_FIELDS[kind];
   const fields: SecretField[] = [];
   for (const key of ITEM_FIELDS[kind]) {
+    if (key === "custom_fields") {
+      fields.push(...customFieldsOf(r.custom_fields));
+      continue;
+    }
     const value = r[key];
     const text = typeof value === "number" ? String(value) : optStr(value);
     if (!text || !text.trim()) continue;
     const field: SecretField = { key, value: text, secret: secrets.includes(key) };
     if (key === "link") field.link = true;
+    if (BANK_FIELDS.has(key)) field.section = "bank";
     fields.push(field);
   }
   return { kind, id: id(r.id, `${kind}.id`), title: optStr(r[TITLE[kind]]) ?? "", fields, updatedAt: optStr(r.updated_at) };
+}
+
+const BANK_FIELDS = new Set(["account_holder", "bank_name", "iban", "bic", "pin", "online_banking_id", "online_banking_password", "bank_phone"]);
+
+/**
+ * A card's « + » rows as item fields, keyed by position (`custom-0`, …) so a
+ * Reveal or a Copy can find the same row in the record fetched again. A row
+ * with neither label nor value is dropped, as the server does.
+ */
+function customFieldsOf(raw: unknown): SecretField[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SecretField[] = [];
+  raw.forEach((row: unknown) => {
+    if (typeof row !== "object" || row === null) return;
+    const o = row as Record<string, unknown>;
+    const label = optStr(o.label)?.trim() ?? "";
+    const value = optStr(o.value) ?? "";
+    if (!label && !value.trim()) return;
+    out.push({ key: `custom-${out.length}`, label, value, secret: o.secret === true, section: "custom" });
+  });
+  return out;
 }
 
 /** Rebuilt from named fields only, as `stripSecrets`: a value never passes. */
@@ -393,11 +443,11 @@ export const safezoneApi = {
     call(async () => toItem(kind, (await http.get(`${BASE}/${kind}/${itemId}`, withToken(token))).data)),
 
   /** Add an item, as the web's drawer does (POST, under the server's root key). */
-  create: (kind: SafeZoneKind, payload: Record<string, Record<string, string>>, token: string) =>
+  create: (kind: SafeZoneKind, payload: SafeZonePayload, token: string) =>
     call(async () => toItem(kind, (await http.post(`${BASE}/${kind}`, payload, withToken(token))).data)),
 
   /** Save an edited item (PUT, as the web). */
-  update: (kind: SafeZoneKind, itemId: number, payload: Record<string, Record<string, string>>, token: string) =>
+  update: (kind: SafeZoneKind, itemId: number, payload: SafeZonePayload, token: string) =>
     call(async () => toItem(kind, (await http.put(`${BASE}/${kind}/${itemId}`, payload, withToken(token))).data)),
 
   /** A hard delete: the server keeps no trash. */

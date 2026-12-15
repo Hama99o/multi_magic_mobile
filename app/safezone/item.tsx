@@ -13,7 +13,7 @@ import { useFocusEffect } from "expo-router";
 import { useNav, useNavParams } from "@/lib/nav";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
-import { Copy, ExternalLink, Eye, EyeOff, Pencil, Trash2 } from "@/components/icons";
+import { Copy, ExternalLink, Eye, EyeOff, Landmark, Pencil, Plus, Trash2 } from "@/components/icons";
 import { Screen } from "@/components/ScreenContainer";
 import { AppHeader } from "@/components/shell/AppHeader";
 import { Text } from "@/components/reusables/text";
@@ -26,6 +26,7 @@ import { useSafezoneLock } from "@/stores/safezoneLock.store";
 import { SafeZoneGate } from "@/screens/safezone/SafeZoneGate";
 import { clipboardGuard } from "@/screens/safezone/clipboardGuard";
 import { MASK, choiceLabel, siteUrl, withoutSecrets } from "@/screens/safezone/display";
+import { formatIban, normalizeIban } from "@/screens/safezone/bankDetails";
 import { createRevealer, REVEAL_MS } from "@/screens/safezone/reveal";
 import { Tile } from "@/screens/safezone/Tile";
 import { Toast } from "@/screens/safezone/Toast";
@@ -165,8 +166,9 @@ function Item({ onTitle }: { onTitle: (title: string | null) => void }) {
     setBusyKey(field.key);
     try {
       if (field.secret) await clipboardGuard.copy(revealed?.key === field.key ? revealed.value : await fetchSecret(field.key));
-      // The words on screen: "Credit card", not the server's `credit_card`.
-      else await Clipboard.setStringAsync(shown(field, params?.kind ?? "passwords", t, i18n.language));
+      // The words on screen: "Credit card", not the server's `credit_card`;
+      // an IBAN without the spaces of its groups (web PR #41).
+      else await Clipboard.setStringAsync(field.key === "iban" ? normalizeIban(field.value) : shown(field, params?.kind ?? "passwords", t, i18n.language));
       setCopied(field.key);
       setTimeout(() => setCopied((k) => (k === field.key ? null : k)), COPIED_MS);
       // The answer to a copy (Mobbin: 1Password): a success haptic and a toast.
@@ -256,22 +258,34 @@ function Item({ onTitle }: { onTitle: (title: string | null) => void }) {
           {actionError}
         </Text>
       ) : null}
-      <View style={{ borderRadius: metrics.radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, overflow: "hidden" }}>
-      {item.fields.map((field, i) => (
-        <FieldRow
-          key={field.key}
-          last={i === item.fields.length - 1}
-          field={field}
-          kind={item.kind}
-          revealed={revealed?.key === field.key ? revealed.value : null}
-          revealer={revealer}
-          copied={copied === field.key}
-          busy={busyKey === field.key}
-          onReveal={() => void reveal(field)}
-          onCopy={() => void copy(field)}
-        />
+      {groupsOf(item.fields).map((group) => (
+        <View key={group.id} testID={group.id === "main" || group.id === "note" ? undefined : `safezone-section-${group.id}`} style={{ gap: metrics.space.sm }}>
+          {group.id === "bank" || group.id === "custom" ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: metrics.space.sm, paddingHorizontal: metrics.space.xs }}>
+              {group.id === "bank" ? <Landmark size={16} color={colors.accent} /> : <Plus size={16} color={colors.accent} />}
+              <Text variant="label" accessibilityRole="header">
+                {t(`safezone.sections.${group.id}`)}
+              </Text>
+            </View>
+          ) : null}
+          <View style={{ borderRadius: metrics.radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, overflow: "hidden" }}>
+            {group.fields.map((field, i) => (
+              <FieldRow
+                key={field.key}
+                last={i === group.fields.length - 1}
+                field={field}
+                kind={item.kind}
+                revealed={revealed?.key === field.key ? revealed.value : null}
+                revealer={revealer}
+                copied={copied === field.key}
+                busy={busyKey === field.key}
+                onReveal={() => void reveal(field)}
+                onCopy={() => void copy(field)}
+              />
+            ))}
+          </View>
+        </View>
       ))}
-      </View>
       <DeleteButton busy={deleting} onPress={() => confirmDelete(title)} />
     </ScrollView>
     {toast ? <Toast message={toast} onDone={() => setToast(null)} /> : null}
@@ -301,7 +315,18 @@ function DeleteButton({ busy, onPress }: { busy: boolean; onPress: () => void })
   );
 }
 
+/**
+ * The item's boxes, in the web drawer's order (PR #41): the item's own
+ * fields, « Bank details », the « + » rows, then the note on its own.
+ */
+type GroupId = "main" | "bank" | "custom" | "note";
+function groupsOf(fields: SecretField[]): { id: GroupId; fields: SecretField[] }[] {
+  const of = (id: GroupId) => fields.filter((f) => (f.key === "note" ? "note" : (f.section ?? "main")) === id);
+  return (["main", "bank", "custom", "note"] as const).map((id) => ({ id, fields: of(id) })).filter((g) => g.fields.length > 0);
+}
+
 function shown(field: SecretField, kind: SafeZoneKind, t: (key: string) => string, lang: string): string {
+  if (field.key === "iban") return formatIban(field.value);
   if (field.key === "card_type") return choiceLabel("card_type", field.value, t);
   if (field.key === "type" && kind === "identities") return choiceLabel("type", field.value, t);
   if (/^\d{4}-\d{2}-\d{2}/.test(field.value) && (field.key === "issued_at" || field.key === "expires_at")) {
@@ -327,7 +352,8 @@ function FieldRow({
   const colors = useColors();
   const metrics = useMetrics();
   const { t, i18n } = useTranslation();
-  const label = t(`safezone.field.${field.key}`);
+  // A « + » row carries its own label, typed by the person.
+  const label = field.section === "custom" ? field.label || t("safezone.form.custom.value") : t(`safezone.field.${field.key}`);
   const [left, setLeft] = useState(0);
 
   useEffect(() => {
@@ -363,7 +389,7 @@ function FieldRow({
         <Text
           testID={`safezone-field-${field.key}-value`}
           selectable={false}
-          style={field.secret && revealed !== null ? { fontFamily: FONTS.mono, letterSpacing: 1 } : undefined}
+          style={(field.secret && revealed !== null) || (!field.secret && (field.key === "iban" || field.key === "bic")) ? { fontFamily: FONTS.mono, letterSpacing: 1 } : undefined}
           tone={copied ? "accent" : "default"}
         >
           {copied ? (field.secret ? t("safezone.copiedClears", { seconds: 30 }) : t("safezone.copied")) : value}

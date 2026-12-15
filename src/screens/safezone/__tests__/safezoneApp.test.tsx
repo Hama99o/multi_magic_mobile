@@ -900,3 +900,226 @@ describe("password health", () => {
     expect(await screen.findByText("Utilisé par 2 identifiants")).toBeTruthy();
   });
 });
+
+// Web PR #41 (owner, 2026-12-15): a card's bank details, its « + » rows, a copy
+// on every field, and a quick copy of the number and the IBAN on the list.
+// Invented values only (a published example IBAN).
+describe("a card's bank details", () => {
+  const IBAN = "FR7630006000011234567890189";
+  const bankCard = {
+    ...card,
+    account_holder: "Test Holder", bank_name: "Example Bank", iban: IBAN, bic: "BNPAFRPP",
+    pin: "4321", online_banking_id: "client-0042", online_banking_password: "bank-pass-secret", bank_phone: "+33100000000",
+    custom_fields: [
+      { label: "Locker", value: "B12", secret: false },
+      { label: "Safe code", value: "safe-code-secret", secret: true },
+    ],
+  };
+  const { router } = jest.requireMock("expo-router") as { router: { back: jest.Mock; replace: jest.Mock } };
+  beforeEach(() => {
+    router.back.mockClear();
+    router.replace.mockClear();
+  });
+
+  async function openCard() {
+    useSafezoneLock.getState().unlocked({ token: "tok", expiresIn: 120 });
+    mockParams.current = { kind: "payment_cards", id: "21" };
+    mock.onGet(`${BASE}/payment_cards/21`).reply(200, bankCard);
+    renderScreen(<SafeZoneItem />);
+    await screen.findByTestId("safezone-item-title");
+  }
+  async function openCardForm(params: Record<string, string> = { kind: "payment_cards", id: "21" }) {
+    useSafezoneLock.getState().unlocked({ token: "tok", expiresIn: 120 });
+    mockParams.current = params;
+    mock.onGet(`${BASE}/payment_cards/21`).reply(200, bankCard);
+    renderScreen(<SafeZoneEdit />);
+    await screen.findByTestId("safezone-form");
+  }
+
+  it("the item has a « Bank details » section: the IBAN in groups of four, the secrets masked", async () => {
+    await openCard();
+    expect(screen.getByTestId("safezone-section-bank")).toHaveTextContent(/Bank details/);
+    expect(screen.getByTestId("safezone-field-iban-value")).toHaveTextContent("FR76 3000 6000 0112 3456 7890 189");
+    expect(screen.getByTestId("safezone-field-bank_name-value")).toHaveTextContent("Example Bank");
+    for (const key of ["pin", "online_banking_id", "online_banking_password"]) {
+      expect(screen.getByTestId(`safezone-field-${key}-value`).props.children).toBe("••••••••");
+    }
+    for (const s of ["4321", "client-0042", "bank-pass-secret", "safe-code-secret"]) expect(screen.queryAllByText(new RegExp(s))).toHaveLength(0);
+  });
+
+  it("the IBAN is copied without spaces, with a toast", async () => {
+    await openCard();
+    fireEvent.press(screen.getByTestId("safezone-field-iban-copy"));
+    await waitFor(() => expect(clip.__board.text).toBe(IBAN));
+    expect(await screen.findByTestId("safezone-toast")).toHaveTextContent("Copied to the clipboard");
+  });
+
+  it("the card PIN is revealed on demand and copied through the clearing guard", async () => {
+    await openCard();
+    fireEvent.press(screen.getByTestId("safezone-field-pin-reveal"));
+    await waitFor(() => expect(screen.getByTestId("safezone-field-pin-value")).toHaveTextContent("4321"));
+    fireEvent.press(screen.getByTestId("safezone-field-online_banking_password-copy"));
+    await waitFor(() => expect(clip.__board.text).toBe("bank-pass-secret"));
+    expect(clipboardGuard.pendingUntil()).not.toBeNull();
+  });
+
+  it("the « + » rows show their own labels; a secret one is masked and revealed on demand", async () => {
+    await openCard();
+    expect(screen.getByTestId("safezone-section-custom")).toHaveTextContent(/Other fields/);
+    expect(screen.getByTestId("safezone-field-custom-0")).toHaveTextContent(/Locker/);
+    expect(screen.getByTestId("safezone-field-custom-0-value")).toHaveTextContent("B12");
+    expect(screen.getByTestId("safezone-field-custom-1")).toHaveTextContent(/Safe code/);
+    expect(screen.getByTestId("safezone-field-custom-1-value").props.children).toBe("••••••••");
+    fireEvent.press(screen.getByTestId("safezone-field-custom-1-reveal"));
+    await waitFor(() => expect(screen.getByTestId("safezone-field-custom-1-value")).toHaveTextContent("safe-code-secret"));
+  });
+
+  it("the billing code is called that, not « Card PIN » (the web's label)", async () => {
+    await openCard();
+    expect(screen.getByTestId("safezone-field-code")).toHaveTextContent(/Billing code/);
+    expect(screen.getByTestId("safezone-field-pin")).toHaveTextContent(/Card PIN/);
+  });
+
+  it("the form prefills the bank details; a wrong IBAN is refused on the field and nothing is sent", async () => {
+    mock.onPut(`${BASE}/payment_cards/21`).reply(200, bankCard);
+    await openCardForm();
+    expect(screen.getByTestId("safezone-form-section-bank")).toHaveTextContent(/Bank details/);
+    expect(screen.getByTestId("safezone-form-field-iban").props.value).toBe("FR76 3000 6000 0112 3456 7890 189");
+    expect(screen.getByTestId("safezone-form-field-pin").props.secureTextEntry).toBe(true);
+    fireEvent.changeText(screen.getByTestId("safezone-form-field-iban"), "FR76 3000 6000 0112 3456 7890 188");
+    fireEvent.changeText(screen.getByTestId("safezone-form-field-bic"), "BNPA");
+    fireEvent.press(screen.getByTestId("safezone-form-save"));
+    expect(await screen.findByTestId("safezone-form-error-iban")).toHaveTextContent(/not valid/);
+    expect(screen.getByTestId("safezone-form-error-bic")).toHaveTextContent(/8 or 11/);
+    expect(mock.history.put).toHaveLength(0);
+  });
+
+  it("the IBAN goes into groups of four when the field is left", async () => {
+    await openCardForm({ kind: "payment_cards" });
+    fireEvent.changeText(screen.getByTestId("safezone-form-field-iban"), "de89370400440532013000");
+    fireEvent(screen.getByTestId("safezone-form-field-iban"), "blur");
+    expect(screen.getByTestId("safezone-form-field-iban").props.value).toBe("DE89 3704 0044 0532 0130 00");
+  });
+
+  it("« + Add a field » adds a row; a secret row types hidden; saving sends custom_fields and the IBAN without spaces", async () => {
+    mock.onPut(`${BASE}/payment_cards/21`).reply(200, bankCard);
+    await openCardForm();
+    expect(screen.getByTestId("safezone-form-custom-0-label").props.value).toBe("Locker");
+    expect(screen.getByTestId("safezone-form-custom-1-value").props.secureTextEntry).toBe(true);
+    fireEvent.press(screen.getByTestId("safezone-form-custom-add"));
+    fireEvent.changeText(screen.getByTestId("safezone-form-custom-2-label"), "Branch");
+    fireEvent.changeText(screen.getByTestId("safezone-form-custom-2-value"), "0042");
+    fireEvent.press(screen.getByTestId("safezone-form-custom-2-secret"));
+    expect(screen.getByTestId("safezone-form-custom-2-value").props.secureTextEntry).toBe(true);
+    fireEvent.press(screen.getByTestId("safezone-form-custom-0-remove"));
+    fireEvent.press(screen.getByTestId("safezone-form-save"));
+    await waitFor(() => expect(router.back).toHaveBeenCalled());
+    const body = JSON.parse(mock.history.put[0].data as string).payment_card;
+    expect(body.iban).toBe(IBAN);
+    expect(body.custom_fields).toEqual([
+      { label: "Safe code", value: "safe-code-secret", secret: true },
+      { label: "Branch", value: "0042", secret: true },
+    ]);
+  });
+
+  it("a « + » value without a label is refused on its row", async () => {
+    await openCardForm({ kind: "payment_cards" });
+    fireEvent.changeText(screen.getByTestId("safezone-form-field-name"), "Test card");
+    fireEvent.press(screen.getByTestId("safezone-form-custom-add"));
+    fireEvent.changeText(screen.getByTestId("safezone-form-custom-0-value"), "orphan");
+    fireEvent.press(screen.getByTestId("safezone-form-save"));
+    expect(await screen.findByTestId("safezone-form-custom-0-error")).toHaveTextContent(/label/i);
+    expect(mock.history.post.filter((r) => r.url === `${BASE}/payment_cards`)).toHaveLength(0);
+  });
+
+  it("every form field has a copy key: the IBAN copies without spaces", async () => {
+    await openCardForm();
+    fireEvent.press(screen.getByTestId("safezone-form-copy-iban"));
+    await waitFor(() => expect(clip.__board.text).toBe(IBAN));
+    fireEvent.press(screen.getByTestId("safezone-form-copy-bank_name"));
+    await waitFor(() => expect(clip.__board.text).toBe("Example Bank"));
+    fireEvent.press(screen.getByTestId("safezone-form-custom-0-copy"));
+    await waitFor(() => expect(clip.__board.text).toBe("B12"));
+  });
+
+  it("a double tap on Save sends one request", async () => {
+    let posts = 0;
+    mock.onPost(`${BASE}/payment_cards`).reply(() => {
+      posts++;
+      return new Promise((resolve) => setTimeout(() => resolve([201, { ...bankCard, id: 22 }]), 50));
+    });
+    await openCardForm({ kind: "payment_cards" });
+    fireEvent.changeText(screen.getByTestId("safezone-form-field-name"), "Test card");
+    fireEvent.press(screen.getByTestId("safezone-form-save"));
+    fireEvent.press(screen.getByTestId("safezone-form-save"));
+    await waitFor(() => expect(router.replace).toHaveBeenCalled());
+    expect(posts).toBe(1);
+  });
+
+  it("a server refusal of the IBAN (422) is said in the reader's words", async () => {
+    mock.onPut(`${BASE}/payment_cards/21`).reply(422, { iban: ["is not a valid IBAN (check the digits: the checksum does not match)"] });
+    await openCardForm();
+    fireEvent.press(screen.getByTestId("safezone-form-save"));
+    expect(await screen.findByTestId("safezone-form-error-iban")).toHaveTextContent(/not valid/);
+  });
+
+  it("French: the section and the new fields speak French", async () => {
+    await i18n.changeLanguage("fr");
+    await openCard();
+    expect(screen.getByTestId("safezone-section-bank")).toHaveTextContent(/Coordonnées bancaires/);
+    expect(screen.getByTestId("safezone-field-account_holder")).toHaveTextContent(/Titulaire du compte/);
+    expect(screen.getByTestId("safezone-field-code")).toHaveTextContent(/Code de facturation/);
+  });
+
+  describe("the list's quick copy", () => {
+    beforeEach(() => {
+      mock.onGet(`${BASE}/payment_cards`).reply(200, list("payment_cards", [bankCard]));
+      mock.onGet(`${BASE}/payment_cards/21`).reply(200, bankCard);
+    });
+
+    it("a card row offers its number and its IBAN, by their last four only", async () => {
+      await unlockVault();
+      fireEvent.press(screen.getByTestId("safezone-tab-payment_cards"));
+      expect(await screen.findByTestId("safezone-quick-number-21")).toHaveTextContent("•••• 4242");
+      expect(screen.getByTestId("safezone-quick-iban-21")).toHaveTextContent("IBAN •••• 0189");
+      assertNoSecretOnScreen();
+      expect(screen.queryAllByText(new RegExp(IBAN))).toHaveLength(0);
+    });
+
+    it("the number is fetched at the tap, copied without spaces through the clearing guard, with a toast", async () => {
+      await unlockVault();
+      fireEvent.press(screen.getByTestId("safezone-tab-payment_cards"));
+      fireEvent.press(await screen.findByTestId("safezone-quick-number-21"));
+      await waitFor(() => expect(clip.__board.text).toBe("4111111111114242"));
+      expect(clipboardGuard.pendingUntil()).not.toBeNull();
+      expect(await screen.findByTestId("safezone-toast")).toHaveTextContent(/30/);
+      assertNoSecretOnScreen();
+    });
+
+    it("the IBAN is copied without spaces", async () => {
+      await unlockVault();
+      fireEvent.press(screen.getByTestId("safezone-tab-payment_cards"));
+      fireEvent.press(await screen.findByTestId("safezone-quick-iban-21"));
+      await waitFor(() => expect(clip.__board.text).toBe(IBAN));
+      expect(await screen.findByTestId("safezone-toast")).toHaveTextContent("Copied to the clipboard");
+    });
+
+    it("offline, the copy says it failed and copies nothing", async () => {
+      mock.onGet(`${BASE}/payment_cards/21`).networkError();
+      await unlockVault();
+      fireEvent.press(screen.getByTestId("safezone-tab-payment_cards"));
+      fireEvent.press(await screen.findByTestId("safezone-quick-iban-21"));
+      expect(await screen.findByTestId("safezone-toast-error")).toBeTruthy();
+      expect(clip.__board.text).toBe("");
+    });
+
+    it("a card with neither shows no quick copy", async () => {
+      mock.onGet(`${BASE}/payment_cards`).reply(200, list("payment_cards", [{ ...card, card_number: null, iban: null }]));
+      await unlockVault();
+      fireEvent.press(screen.getByTestId("safezone-tab-payment_cards"));
+      await screen.findByTestId("safezone-row-payment_cards-21");
+      expect(screen.queryByTestId("safezone-quick-number-21")).toBeNull();
+      expect(screen.queryByTestId("safezone-quick-iban-21")).toBeNull();
+    });
+  });
+});

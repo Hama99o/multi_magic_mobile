@@ -8,13 +8,20 @@ import { ActivityIndicator, FlatList, Pressable, RefreshControl, TextInput, View
 import { useNav } from "@/lib/nav";
 import { useTranslation } from "react-i18next";
 import { useInfiniteQuery, type InfiniteData, type UseInfiniteQueryResult } from "@tanstack/react-query";
-import { ChevronRight, Lock, Plus, Search, ShieldCheck, TriangleAlert, X } from "@/components/icons";
+import * as Clipboard from "expo-clipboard";
+import * as Haptics from "expo-haptics";
+import { Check, ChevronRight, Copy, Lock, Plus, Search, ShieldCheck, TriangleAlert, X } from "@/components/icons";
 import { Screen } from "@/components/ScreenContainer";
 import { Text } from "@/components/reusables/text";
 import { LoadFailure } from "@/components/LoadFailure";
 import { useColors, useMetrics } from "@/hooks/useColors";
-import { SAFEZONE_KINDS, safezoneApi, safezoneKeys, type SafeZoneKind, type SafeZonePage, type SafeZoneRow } from "@/api/safezone";
+import { SAFEZONE_KINDS, safezoneApi, safezoneKeys, type CardRow, type SafeZoneKind, type SafeZonePage, type SafeZoneRow } from "@/api/safezone";
+import { failureMessage } from "@/api/failure";
+import { clipboardGuard } from "@/screens/safezone/clipboardGuard";
+import { ibanTail, normalizeIban } from "@/screens/safezone/bankDetails";
+import { Toast } from "@/screens/safezone/Toast";
 import { useSafezoneLock } from "@/stores/safezoneLock.store";
+import { FONTS } from "@/theme/fonts";
 import { SafeZoneGate } from "@/screens/safezone/SafeZoneGate";
 import { cardExpiry, choiceLabel, isExpired, rowDate, rowSubtitle } from "@/screens/safezone/display";
 import { KIND_ICONS, Tile } from "@/screens/safezone/Tile";
@@ -162,6 +169,8 @@ function Lists({ kind, list, search, typed, setTyped }: { kind: SafeZoneKind; li
   const metrics = useMetrics();
   const { t } = useTranslation();
   const rows = list.data?.pages.flatMap((p) => p.rows) ?? [];
+  // A quick copy's answer, under the list (never inside a recycled cell).
+  const [toast, setToast] = useState<{ message: string; tone: "ok" | "error" } | null>(null);
   return (
     <>
       <View style={{ flexDirection: "row", alignItems: "center", gap: metrics.space.sm, borderWidth: 1, borderColor: colors.border, borderRadius: metrics.radius.md, paddingHorizontal: metrics.space.md }}>
@@ -195,7 +204,7 @@ function Lists({ kind, list, search, typed, setTyped }: { kind: SafeZoneKind; li
         }}
         ListEmptyComponent={list.data ? <EmptyState kind={kind} searching={Boolean(search)} /> : null}
         ListFooterComponent={list.isFetchingNextPage ? <ActivityIndicator /> : null}
-        renderItem={({ item }) => <Row row={item} />}
+        renderItem={({ item }) => <Row row={item} onToast={setToast} />}
         // Pull to refresh, as every other list in the app (audit P2).
         refreshControl={<RefreshControl refreshing={list.isRefetching && !list.isFetchingNextPage} onRefresh={() => void list.refetch()} tintColor={colors.inkMuted} />}
         contentContainerStyle={{ paddingBottom: 96, gap: metrics.space.sm }}
@@ -210,6 +219,7 @@ function Lists({ kind, list, search, typed, setTyped }: { kind: SafeZoneKind; li
       >
         <Plus size={26} color="#04161a" />
       </Pressable>
+      {toast ? <Toast message={toast.message} tone={toast.tone} onDone={() => setToast(null)} /> : null}
     </>
   );
 }
@@ -245,7 +255,9 @@ function EmptyState({ kind, searching }: { kind: SafeZoneKind; searching: boolea
   );
 }
 
-function Row({ row }: { row: SafeZoneRow }) {
+type ShowToast = (toast: { message: string; tone: "ok" | "error" }) => void;
+
+function Row({ row, onToast }: { row: SafeZoneRow; onToast: ShowToast }) {
   const router = useNav();
   const colors = useColors();
   const metrics = useMetrics();
@@ -309,6 +321,99 @@ function Row({ row }: { row: SafeZoneRow }) {
       ) : null}
       <ChevronRight size={18} color={colors.inkMuted} />
     </Pressable>
+    {row.kind === "payment_cards" ? <QuickCopy row={row} onToast={onToast} /> : null}
     </View>
+  );
+}
+
+/**
+ * The card's number and IBAN, copied from the list (web PR #41's tile). The
+ * row holds their last four only (`?masked=1`), so the record is fetched at
+ * the tap, the one value copied and the rest dropped (SECURITY.md §0): the
+ * number through the clearing guard, like any secret; the IBAN, which the
+ * item shows openly, as a plain copy without spaces.
+ *
+ * Inside a recycled FlatList cell: no layout or transform animation, and a
+ * fixed height whatever the state (the spinner takes the icon's place).
+ */
+function QuickCopy({ row, onToast }: { row: CardRow; onToast: ShowToast }) {
+  const metrics = useMetrics();
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState<"number" | "iban" | null>(null);
+  const [done, setDone] = useState<"number" | "iban" | null>(null);
+  // A recycled cell shows another card: nothing of the last one's state stays.
+  useEffect(() => {
+    setBusy(null);
+    setDone(null);
+  }, [row.id]);
+  useEffect(() => {
+    if (!done) return;
+    const id = setTimeout(() => setDone(null), 2_000);
+    return () => clearTimeout(id);
+  }, [done]);
+  const iban = ibanTail(row.ibanLast4);
+  if (!row.last4 && !iban) return null;
+
+  const copy = async (what: "number" | "iban") => {
+    if (busy) return;
+    setBusy(what);
+    try {
+      const token = useSafezoneLock.getState().liveToken();
+      if (!token) {
+        useSafezoneLock.getState().lock();
+        throw new Error("safezone locked");
+      }
+      const full = await safezoneApi.show("payment_cards", row.id, token);
+      const raw = full.fields.find((f) => f.key === (what === "number" ? "card_number" : "iban"))?.value ?? "";
+      const text = what === "number" ? raw.replace(/\s+/g, "") : normalizeIban(raw);
+      if (!text) throw new Error("nothing to copy");
+      if (what === "number") await clipboardGuard.copy(text);
+      else await Clipboard.setStringAsync(text);
+      setDone(what);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+      onToast({ message: what === "number" ? t("safezone.toast.copiedSecret", { seconds: 30 }) : t("safezone.toast.copied"), tone: "ok" });
+    } catch (e) {
+      onToast({ message: failureMessage(e, t("safezone.copyFailed")), tone: "error" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "nowrap", gap: metrics.space.sm, paddingTop: metrics.space.xs, paddingLeft: 44 + metrics.space.md * 2 }}>
+      {row.last4 ? (
+        <Chip testID={`safezone-quick-number-${row.id}`} caption={`•••• ${row.last4}`} label={t("safezone.quickCopy.number")} busy={busy === "number"} done={done === "number"} onPress={() => void copy("number")} />
+      ) : null}
+      {iban ? (
+        <Chip testID={`safezone-quick-iban-${row.id}`} caption={`${t("safezone.field.iban")} ${iban}`} label={t("safezone.quickCopy.iban")} busy={busy === "iban"} done={done === "iban"} onPress={() => void copy("iban")} />
+      ) : null}
+    </View>
+  );
+}
+
+function Chip({ testID, caption, label, busy, done, onPress }: { testID: string; caption: string; label: string; busy: boolean; done: boolean; onPress: () => void }) {
+  const colors = useColors();
+  const metrics = useMetrics();
+  const [pressed, setPressed] = useState(false);
+  return (
+    <Pressable
+      testID={testID}
+      onPress={onPress}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
+      disabled={busy}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ busy, disabled: busy }}
+      hitSlop={4}
+      style={{ flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 6, height: 36, paddingHorizontal: metrics.space.sm + 2, borderRadius: 999, borderWidth: 1, borderColor: done ? colors.accent : colors.border, backgroundColor: colors.surface, opacity: pressed ? 0.7 : 1 }}
+    >
+      <View style={{ width: 16, height: 16, alignItems: "center", justifyContent: "center" }}>
+        {busy ? <ActivityIndicator size="small" /> : done ? <Check size={16} color={colors.accent} /> : <Copy size={16} color={colors.accent} />}
+      </View>
+      <Text variant="caption" numberOfLines={1} style={{ fontFamily: FONTS.mono, flexShrink: 1 }}>
+        {caption}
+      </Text>
+    </Pressable>
   );
 }

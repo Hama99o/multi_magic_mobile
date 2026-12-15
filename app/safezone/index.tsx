@@ -21,7 +21,6 @@ import { clipboardGuard } from "@/screens/safezone/clipboardGuard";
 import { ibanTail, normalizeIban } from "@/screens/safezone/bankDetails";
 import { Toast } from "@/screens/safezone/Toast";
 import { useSafezoneLock } from "@/stores/safezoneLock.store";
-import { FONTS } from "@/theme/fonts";
 import { SafeZoneGate } from "@/screens/safezone/SafeZoneGate";
 import { cardExpiry, choiceLabel, isExpired, rowDate, rowSubtitle } from "@/screens/safezone/display";
 import { KIND_ICONS, Tile } from "@/screens/safezone/Tile";
@@ -269,8 +268,10 @@ function Row({ row, onToast }: { row: SafeZoneRow; onToast: ShowToast }) {
   const expired = row.kind === "identities" && isExpired(row.expiresAt);
   // Weak, Fair or Strong, as the web's badge (danger / muted / success; the app has no warning tone).
   const strength = row.kind === "passwords" ? row.strength : null;
+  // One card for the row and its quick copies (the web's tile): the border is
+  // the wrapper's, so the copy keys sit inside it, beside the row's button.
   return (
-    <View>
+    <View style={{ borderRadius: metrics.radius.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, overflow: "hidden" }}>
     <Pressable
       testID={`safezone-row-${row.kind}-${row.id}`}
       onPress={() => router.push({ pathname: "/safezone/item", params: { kind: row.kind, id: String(row.id) } })}
@@ -285,10 +286,6 @@ function Row({ row, onToast }: { row: SafeZoneRow; onToast: ShowToast }) {
         minHeight: 68,
         paddingHorizontal: metrics.space.md,
         paddingVertical: metrics.space.sm,
-        borderRadius: metrics.radius.lg,
-        backgroundColor: colors.surface,
-        borderWidth: 1,
-        borderColor: colors.border,
         opacity: pressed ? 0.8 : 1,
       }}
     >
@@ -380,7 +377,9 @@ function QuickCopy({ row, onToast }: { row: CardRow; onToast: ShowToast }) {
   };
 
   return (
-    <View style={{ flexDirection: "row", flexWrap: "nowrap", gap: metrics.space.sm, paddingTop: metrics.space.xs, paddingLeft: 44 + metrics.space.md * 2 }}>
+    // Under the title, past the tile; a narrow phone wraps the second key
+    // under the first rather than cutting its last four.
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: metrics.space.sm, paddingBottom: metrics.space.sm, paddingRight: metrics.space.md, paddingLeft: 44 + metrics.space.md * 2 }}>
       {row.last4 ? (
         <Chip testID={`safezone-quick-number-${row.id}`} caption={`•••• ${row.last4}`} label={t("safezone.quickCopy.number")} busy={busy === "number"} done={done === "number"} onPress={() => void copy("number")} />
       ) : null}
@@ -406,12 +405,12 @@ function Chip({ testID, caption, label, busy, done, onPress }: { testID: string;
       accessibilityLabel={label}
       accessibilityState={{ busy, disabled: busy }}
       hitSlop={4}
-      style={{ flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 6, height: 36, paddingHorizontal: metrics.space.sm + 2, borderRadius: 999, borderWidth: 1, borderColor: done ? colors.accent : colors.border, backgroundColor: colors.surface, opacity: pressed ? 0.7 : 1 }}
+      style={{ maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, height: 36, paddingHorizontal: metrics.space.sm + 2, borderRadius: 999, borderWidth: 1, borderColor: done ? colors.accent : colors.border, backgroundColor: colors.ground, opacity: pressed ? 0.7 : 1 }}
     >
       <View style={{ width: 16, height: 16, alignItems: "center", justifyContent: "center" }}>
         {busy ? <ActivityIndicator size="small" /> : done ? <Check size={16} color={colors.accent} /> : <Copy size={16} color={colors.accent} />}
       </View>
-      <Text variant="caption" numberOfLines={1} style={{ fontFamily: FONTS.mono, flexShrink: 1 }}>
+      <Text variant="caption" numberOfLines={1} style={{ flexShrink: 1, fontVariant: ["tabular-nums"] }}>
         {caption}
       </Text>
     </Pressable>
